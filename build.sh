@@ -5,8 +5,11 @@ cd "$(dirname "$0")"
 root=$PWD
 version=$(<UPSTREAM_VERSION)
 src=".build/t3code-$version"
-if [[ ! -d $src/.git ]]; then
-  git clone --quiet --depth 1 --branch "v$version" https://github.com/pingdotgg/t3code.git "$src"
+if [[ ! -d $src ]]; then
+  # Download under another name: an interrupted download must not pass for a finished one.
+  rm -rf "$src.part"
+  git clone --quiet --depth 1 --branch "v$version" https://github.com/pingdotgg/t3code.git "$src.part"
+  mv "$src.part" "$src"
 fi
 cd "$src"
 git reset --quiet --hard
