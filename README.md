@@ -9,6 +9,8 @@ A map of your running coding agents: which chats are working, which subagents th
 - **Running** shows the agents at work now. **Recent** adds finished ones, up to 30 chats.
 - Open it from the sidebar or the command palette. The interface is in English and Russian.
 
+It also adds tabs for thread groups under the chat list, so you can look at one group at a time, and a button that shows each chat on a single line.
+
 The screenshot shows replayed demo agents.
 
 ## Install
@@ -31,9 +33,9 @@ To turn off T3 Code's usage analytics, start the app with `T3CODE_TELEMETRY_ENAB
 
 | Path | Content |
 |---|---|
-| [`overlay/`](overlay) | New and replaced files: the map, its tests, the Copse mark and icons |
+| [`overlay/`](overlay) | New and replaced files: the map, the group tabs, their tests, the Copse mark and icons |
 | [`patches/hooks.patch`](patches/hooks.patch) | Small edits to existing files: the menu entries, the route, the name, Russian strings |
-| `build.sh` | Fetches the T3 Code release, applies both, runs the map's tests and builds |
+| `build.sh` | Fetches the T3 Code release, applies both, runs the map's and the sidebar's tests and builds |
 | `export.sh` | Rewrites `overlay/` and `patches/` from a working checkout |
 
 There is no copy of T3 Code in this repository, so a new release only needs a new `UPSTREAM_VERSION` and, if upstream changed the same lines, a refreshed patch.

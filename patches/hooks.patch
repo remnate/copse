@@ -105,6 +105,121 @@ index f673e1e077..8ceb329e9d 100644
    actionItems.push({
      kind: "action",
      value: "action:usage",
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 00df0acc59..d4236f7f5b 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -115,6 +115,7 @@ import { readLocalApi } from "../localApi";
+ import { configuredHostedAppUrl } from "../hostedPairing";
+ import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+ import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
++import { SidebarGroupTabs, useSidebarGroupTabs } from "./sidebar/SidebarGroupTabs";
+ import {
+   isSubfolderOfRepositoryGroup,
+   pickableProjectGroups,
+@@ -522,6 +523,8 @@ function routeThreadOnly(
+ 
+ // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
+ function useSidebarThreads(input: {
++  // Lists one thread group only; search still covers every thread.
++  readonly groupId: string | null;
+   readonly projectScopeKey: string | null;
+   readonly scopedProjectKeys: ReadonlySet<string> | null;
+   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
+@@ -537,6 +540,7 @@ function useSidebarThreads(input: {
+   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+ }) {
+   const {
++    groupId,
+     projectScopeKey,
+     scopedProjectKeys,
+     serverConfigs,
+@@ -603,7 +607,7 @@ function useSidebarThreads(input: {
+   });
+ 
+   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
+-    partition;
++    groupId === null ? partition : partitionOfGroup(partition, groupId);
+   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+   const olderSettledShelf = useOlderSettledShelf({
+     scopes: resolveOlderSettledScopes({
+@@ -624,7 +628,9 @@ function useSidebarThreads(input: {
+     parkedRouteThreadKey: shelfRouteThreadKey,
+     settledLimit: settledVisibleCount,
+     isListedSettled: olderSettledShelf.isListed,
+-    unloadedSettledCount: olderSettledShelf.unloadedCount(partition.visibleThreads),
++    // Which group an unloaded thread is in is not known, so a group counts only loaded ones.
++    unloadedSettledCount:
++      groupId === null ? olderSettledShelf.unloadedCount(partition.visibleThreads) : 0,
+   });
+   const olderSettledFailed = useOlderSettledShelfGrowth(
+     olderSettledShelf,
+@@ -685,6 +691,11 @@ function useSidebarThreads(input: {
+   }
+   return {
+     ...partition,
++    pinnedThreads,
++    activeThreads,
++    workingThreads,
++    snoozedThreads,
++    settledThreads,
+     workingShelfEnabled,
+     threads,
+     searchableThreads:
+@@ -737,6 +748,24 @@ function useSidebarThreads(input: {
+   };
+ }
+ 
++function partitionOfGroup(
++  partition: ReturnType<typeof partitionSidebarThreads>,
++  groupId: string,
++): Pick<
++  typeof partition,
++  "pinnedThreads" | "activeThreads" | "workingThreads" | "snoozedThreads" | "settledThreads"
++> {
++  const ofGroup = (threads: readonly EnvironmentThreadShell[]) =>
++    threads.filter((thread) => thread.group?.id === groupId);
++  return {
++    pinnedThreads: ofGroup(partition.pinnedThreads),
++    activeThreads: ofGroup(partition.activeThreads),
++    workingThreads: ofGroup(partition.workingThreads),
++    snoozedThreads: ofGroup(partition.snoozedThreads),
++    settledThreads: ofGroup(partition.settledThreads),
++  };
++}
++
+ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
+   const {
+     threads,
+@@ -1324,6 +1353,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     clearSelection();
+     setPersistedProjectScopeKeys([]);
+   }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
++  const groupTab = useSidebarGroupTabs(threads, routeRowThreadKey);
++  const pickGroupTab = useStableCallback((groupId: string | null) => {
++    clearSelection();
++    groupTab.pick(groupId);
++    scrollSidebarToTop(sidebarContentRef.current);
++  });
+   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
+   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
+   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
+@@ -1489,6 +1524,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     pinnedKeys,
+     activeKeys,
+   } = useSidebarThreads({
++    groupId: groupTab.activeId,
+     projectScopeKey,
+     scopedProjectKeys,
+     serverConfigs,
+@@ -4496,6 +4532,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+           ) : null}
+         </SidebarGroup>
+       </SidebarContent>
++      <SidebarGroupTabs tabs={groupTab.tabs} activeId={groupTab.activeId} onPick={pickGroupTab} />
+       <SidebarChromeFooter isElectron={isElectron} />
+     </SidebarFolderDrop>
+   );
 diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
 index 28c7d064bf..ff34b9bfe6 100644
 --- a/apps/web/src/components/sidebar/SidebarChrome.tsx
@@ -197,17 +312,17 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 6e23e9bbe1..4b2f2d048f 100644
+index 6e23e9bbe1..ac3f25ae45 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -25314,5 +25314,22 @@
+@@ -25314,5 +25314,25 @@
    "db7510b9fd01d062": "Переопределения",
    "4b0d04596075e4c8": "Все репозитории используют аккаунт по умолчанию. Добавьте переопределение, чтобы использовать другой вход для владельца или репозитория.",
    "1c62629150f90c20": "Все репозитории этого владельца",
 -  "d474542c17ada902": "Добавить переопределение"
 +  "d474542c17ada902": "Добавить переопределение",
 +  "7491debb70b0b4b8": "Открыть карту агентов",
-+  "7ee522c988b6e9e3": ["Субагентов: ", {"i": 1, "v": "v"}],
++  "7ee522c988b6e9e3": ["Субагентов: ", { "i": 1, "v": "v" }],
 +  "6214ca69eb70040d": "Без дела",
 +  "8ca89efbd22ccfcf": "Путь: карта агентов",
 +  "1b4c8f743b478fba": "Каких агентов показывать",
@@ -215,14 +330,17 @@ index 6e23e9bbe1..4b2f2d048f 100644
 +  "0280e31d64d217bb": "Связанных агентов пока нет",
 +  "26e45c15b265ad66": "Когда агент запустит субагентов, они появятся здесь со связями.",
 +  "0dcd145c23720b05": "Карта агентов",
-+  "3ad5c9011ea2ccf4": ["Работают: ", {"i": 1, "v": "v"}],
-+  "831d3ba17d3ceec9": ["Ждут тебя: ", {"i": 1, "v": "v"}],
++  "3ad5c9011ea2ccf4": ["Работают: ", { "i": 1, "v": "v" }],
++  "831d3ba17d3ceec9": ["Ждут тебя: ", { "i": 1, "v": "v" }],
 +  "2c75e55db3b83ff4": "Работают",
 +  "e6141ae510b6634e": "Недавние",
 +  "0df2720552085809": "Сплошная линия — субагент, пунктир — ответвление чата.",
-+  "dd2a1ac3ed7f3e51": ["Старых групп не показано: ", {"i": 1, "v": "v"}],
++  "dd2a1ac3ed7f3e51": ["Старых групп не показано: ", { "i": 1, "v": "v" }],
 +  "0c3b83b773b0e0ca": "Карта агентов",
-+  "4145c83239b0474e": "Закончил"
++  "4145c83239b0474e": "Закончил",
++  "6eab5814c8912290": "Все",
++  "019f0932992c6c54": "В одну строку",
++  "b03fb3a84fd03fb0": "Подробные строки"
  }
 diff --git a/apps/web/src/routeTree.gen.ts b/apps/web/src/routeTree.gen.ts
 index adae0ab091..d4fa5fc3dc 100644
