@@ -1,0 +1,809 @@
+import {
+  isAtomCommandInterrupted,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  buildPendingUserInputAnswers,
+  setPendingUserInputCustomAnswer,
+  type PendingUserInputAnswer,
+} from "@t3tools/client-runtime/state/pending-user-input";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  derivePendingThreadRequests,
+  type ThreadPendingUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
+import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import { resolveSubagentStopTarget } from "@t3tools/client-runtime/state/thread-subagents";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { plural, part, T, useGT, Var } from "gt-react";
+import {
+  ArrowUpIcon,
+  CodeXmlIcon,
+  MessageSquareTextIcon,
+  NetworkIcon,
+  ScanSearchIcon,
+  SquareIcon,
+} from "lucide-react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+
+import { isElectron } from "~/env";
+import { useClientSettings } from "~/hooks/useSettings";
+import { cn, newMessageId } from "~/lib/utils";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { useQuietThreadShell } from "~/state/entities";
+import { useEnvironmentScope } from "~/state/session";
+import { threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
+import { formatShortTimestamp } from "~/timestampFormat";
+import { AgentElapsed } from "../chat/AgentElapsed";
+import { PageEmptyState } from "../PageEmptyState";
+import { useOpenThreadFamily } from "../ThreadRouteView";
+import { Button } from "../ui/button";
+import { SidebarInset } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
+import { toastManager } from "../ui/toast";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+} from "../WorkspaceBreadcrumb";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import {
+  changedFileCount,
+  ensembleBoard,
+  ensembleTiming,
+  isEnsembleChat,
+  isMemberActive,
+  latestWords,
+  memberTiming,
+  waitingParts,
+  type EnsembleMember,
+  type EnsembleMessage,
+  type EnsembleParty,
+} from "./ensemble.logic";
+import { EnsembleQuestion } from "./EnsembleQuestion";
+import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
+
+const TEAM_COLUMNS = 3;
+
+type Tone = "idle" | "working" | "done" | "needsYou" | "failed";
+
+function StatusMark({ tone }: { readonly tone: Tone }) {
+  if (tone === "working") return <Spinner size="xs" aria-hidden />;
+  return (
+    <span
+      aria-hidden
+      className={cn("size-2 shrink-0 rounded-full", {
+        "border border-muted-foreground": tone === "idle",
+        "bg-success": tone === "done",
+        "bg-warning": tone === "needsYou",
+        "bg-destructive": tone === "failed",
+      })}
+    />
+  );
+}
+
+function AgentCard({
+  icon,
+  title,
+  threadRef,
+  tone,
+  status,
+  text,
+  meta,
+  dashed = false,
+  className,
+  children,
+}: {
+  readonly icon: ReactNode;
+  readonly title: string;
+  /** The agent's chat, opened by its name. */
+  readonly threadRef: ScopedThreadRef | null;
+  readonly tone: Tone;
+  readonly status: ReactNode;
+  readonly text?: string | null | undefined;
+  readonly meta?: ReactNode;
+  readonly dashed?: boolean;
+  readonly className?: string;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <article
+      className={cn(
+        "@container min-w-0 rounded-xl border bg-card px-3.5 py-3 text-sm text-card-foreground",
+        dashed && "border-dashed bg-card/50",
+        tone === "needsYou" && "border-warning/40",
+        className,
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span aria-hidden className="shrink-0 text-muted-foreground [&_svg]:size-4">
+          {icon}
+        </span>
+        <h2 dir="auto" className="m-0 min-w-0 flex-1 truncate text-sm font-semibold">
+          {threadRef === null ? (
+            title
+          ) : (
+            <Link
+              to="/$environmentId/$threadId"
+              params={buildThreadRouteParams(threadRef)}
+              className="rounded-sm text-inherit no-underline outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {title}
+            </Link>
+          )}
+        </h2>
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground @max-[13rem]:basis-full",
+            tone === "needsYou" && "text-warning-foreground",
+            tone === "failed" && "text-destructive-foreground",
+          )}
+        >
+          <StatusMark tone={tone} />
+          {status}
+        </span>
+      </div>
+      {text ? (
+        <p dir="auto" className="mt-1.5 mb-0 line-clamp-4 wrap-break-word">
+          {text}
+        </p>
+      ) : null}
+      {children}
+      {meta ? <p className="mt-1.5 mb-0 text-xs text-muted-foreground">{meta}</p> : null}
+    </article>
+  );
+}
+
+/** Lines from one card to the row of agents, or back from the row to one card. */
+function Wires({ columns, join = false }: { readonly columns: number; readonly join?: boolean }) {
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        "relative mx-auto h-4 w-px bg-muted-foreground/40 @min-[35rem]/map:mx-0 @min-[35rem]/map:h-6 @min-[35rem]/map:w-auto @min-[35rem]/map:bg-transparent",
+        join && "rotate-180",
+      )}
+    >
+      <span className="absolute top-0 left-1/2 hidden h-3 w-px bg-muted-foreground/40 @min-[35rem]/map:block" />
+      <div
+        className="hidden h-full gap-x-2.5 @min-[35rem]/map:grid"
+        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+      >
+        {Array.from({ length: columns }, (_, index) => (
+          <span key={index} className="relative">
+            <span
+              className={cn(
+                "absolute top-3 h-px bg-muted-foreground/40",
+                index === 0 ? "left-1/2" : "-left-1.25",
+                index === columns - 1 ? "right-1/2" : "-right-1.25",
+              )}
+            />
+            <span className="absolute top-3 bottom-0 left-1/2 w-px bg-muted-foreground/40" />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MemberCard({
+  member,
+  snapshot,
+  environmentId,
+}: {
+  readonly member: EnsembleMember;
+  readonly snapshot: EnsembleSnapshot;
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const shell = snapshot.shells.get(member.key);
+  const chat = snapshot.chats.get(member.key);
+  const active = isMemberActive(member);
+  const words = chat === undefined ? null : latestWords(chat);
+  const needsYou = shell?.hasPendingApprovals === true;
+  const asks = active && shell?.hasPendingUserInput === true;
+  // In the lead's own folder the changes of several agents cannot be told apart.
+  const files =
+    chat !== undefined && chat.thread.worktreePath !== snapshot.lead.thread.worktreePath
+      ? changedFileCount(chat)
+      : 0;
+  const status = needsYou
+    ? gt`Needs approval`
+    : asks
+      ? gt({ context: "agent that asked its lead a question" })`Has a question`
+      : {
+          working: gt({ context: "agent status" })`Working`,
+          again: gt({ context: "agent that got a second task on the same part" })`Improving`,
+          done:
+            member.problems === null || member.problems === 0
+              ? gt({ context: "agent status" })`Done`
+              : gt({
+                  context: "problems a checking agent found",
+                })`Found: ${{ count: member.problems }}`,
+          failed: gt({ context: "agent status" })`Failed`,
+          stopped: gt({ context: "agent status" })`Stopped`,
+        }[member.state];
+  const tone: Tone = needsYou
+    ? "needsYou"
+    : active
+      ? "working"
+      : member.state === "failed" || (member.problems ?? 0) > 0
+        ? "failed"
+        : member.state === "done"
+          ? "done"
+          : "idle";
+  return (
+    <AgentCard
+      icon={member.checker ? <ScanSearchIcon /> : <CodeXmlIcon />}
+      title={member.title}
+      threadRef={member.threadId === null ? null : scopeThreadRef(environmentId, member.threadId)}
+      tone={tone}
+      status={status}
+      text={active ? (words ?? member.brief) : (member.report ?? member.brief)}
+      meta={
+        <span className="flex flex-wrap gap-x-1.5 tabular-nums">
+          {files > 0 ? (
+            <span>
+              {gt`${plural(
+                { count: files },
+                {
+                  one: part`${{ count: files }} file`,
+                  other: part`${{ count: files }} files`,
+                },
+              )}`}
+            </span>
+          ) : null}
+          {files > 0 ? <span aria-hidden>·</span> : null}
+          <AgentElapsed compact agent={memberTiming(member)} />
+        </span>
+      }
+    />
+  );
+}
+
+function Party({
+  party,
+  members,
+  environmentId,
+  strong = false,
+}: {
+  readonly party: EnsembleParty;
+  readonly members: ReadonlyArray<EnsembleMember>;
+  readonly environmentId: EnvironmentId;
+  readonly strong?: boolean;
+}) {
+  const className = cn("min-w-0 truncate", strong && "font-semibold text-foreground");
+  if (party === "you") {
+    return (
+      <span className={className}>
+        <T context="the user, as a side of a conversation between agents">You</T>
+      </span>
+    );
+  }
+  if (party === "lead") {
+    return (
+      <span className={className}>
+        <T context="the agent that leads a team of agents">Lead</T>
+      </span>
+    );
+  }
+  const member = members.find((candidate) => candidate.key === party.member);
+  if (member === undefined) return null;
+  if (member.threadId === null) return <span className={className}>{member.title}</span>;
+  return (
+    <Link
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(scopeThreadRef(environmentId, member.threadId))}
+      dir="auto"
+      className={cn(
+        className,
+        "rounded-sm text-inherit no-underline outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+      )}
+    >
+      {member.title}
+    </Link>
+  );
+}
+
+function BoardMessage({
+  message,
+  members,
+  environmentId,
+}: {
+  readonly message: EnsembleMessage;
+  readonly members: ReadonlyArray<EnsembleMember>;
+  readonly environmentId: EnvironmentId;
+}) {
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const at = new Date(message.at).toISOString();
+  return (
+    <li>
+      <div className="flex min-w-0 items-baseline gap-1.5 text-xs text-muted-foreground">
+        <Party strong party={message.from} members={members} environmentId={environmentId} />
+        <span aria-hidden>→</span>
+        <Party party={message.to} members={members} environmentId={environmentId} />
+        <time dateTime={at} className="ms-auto shrink-0 tabular-nums">
+          {formatShortTimestamp(at, timestampFormat)}
+        </time>
+      </div>
+      <p dir="auto" className="mt-0.5 mb-0 line-clamp-6 text-sm wrap-break-word">
+        {message.text}
+      </p>
+    </li>
+  );
+}
+
+const pluckFreeAnswer = (requests: ReadonlyArray<ThreadPendingUserInput>) => {
+  const request = requests.length === 1 ? requests[0]! : null;
+  const question = request?.questions.length === 1 ? request.questions[0]! : null;
+  return request === null || question === null || question.allowCustomAnswer === false
+    ? null
+    : { request, question };
+};
+
+/** Writes to the lead; while it waits on one question, the text is the answer to it. */
+function LeadComposer({
+  leadRef,
+  shell,
+  requests,
+  disabled,
+  onAnswer,
+}: {
+  readonly leadRef: ScopedThreadRef;
+  readonly shell: EnvironmentThreadShell;
+  readonly requests: ReadonlyArray<ThreadPendingUserInput>;
+  readonly disabled: boolean;
+  readonly onAnswer: (
+    request: ThreadPendingUserInput,
+    answers: Record<string, PendingUserInputAnswer>,
+  ) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const freeAnswer = pluckFreeAnswer(requests);
+  const trimmed = text.trim();
+  const label = freeAnswer === null ? gt`Message the lead` : gt`Answer the lead in your own words`;
+
+  const deliver = async (): Promise<boolean> => {
+    if (freeAnswer !== null) {
+      const { request, question } = freeAnswer;
+      const answers = buildPendingUserInputAnswers(request.questions, {
+        [question.id]: setPendingUserInputCustomAnswer(question, undefined, trimmed),
+      });
+      return answers !== null && (await onAnswer(request, answers));
+    }
+    const result = await startTurn({
+      environmentId: leadRef.environmentId,
+      input: {
+        threadId: leadRef.threadId,
+        message: { messageId: newMessageId(), role: "user", text: trimmed, attachments: [] },
+        runtimeMode: shell.runtimeMode,
+        interactionMode: shell.interactionMode,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    if (result._tag !== "Failure") return true;
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add({ type: "error", title: gt`Could not send the message` });
+    }
+    return false;
+  };
+  const send = async () => {
+    if (trimmed.length === 0 || sending || disabled) return;
+    setSending(true);
+    const delivered = await deliver();
+    setSending(false);
+    // Text typed while the message was on its way stays.
+    if (delivered) setText((current) => (current === text ? "" : current));
+  };
+
+  return (
+    <form
+      className="mx-4 mb-4 flex shrink-0 items-center gap-2 rounded-2xl border bg-card py-2 ps-4 pe-2 focus-within:border-ring"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void send();
+      }}
+    >
+      <input
+        dir="auto"
+        value={text}
+        disabled={disabled}
+        aria-label={label}
+        placeholder={label}
+        className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
+        onChange={(event) => setText(event.target.value)}
+      />
+      <Button
+        type="submit"
+        size="icon-sm-pill"
+        aria-label={gt`Send message`}
+        disabled={disabled || sending || trimmed.length === 0}
+      >
+        {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
+      </Button>
+    </form>
+  );
+}
+
+function EnsembleHeader({
+  title,
+  children,
+}: {
+  readonly title: string | null;
+  readonly children?: ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <WorkspacePageHeader electron={isElectron} className="border-b">
+      <WorkspaceBreadcrumb ariaLabel={gt`Ensemble breadcrumb`} className="flex-1">
+        <WorkspaceBreadcrumbItem>
+          <Link
+            to="/agents"
+            className="rounded-sm text-inherit no-underline outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <T>Agent map</T>
+          </Link>
+        </WorkspaceBreadcrumbItem>
+        <WorkspaceBreadcrumbSeparator />
+        <WorkspaceBreadcrumbItem current>
+          <h1 dir="auto" className="truncate">
+            {title ?? <T context="a lead agent with its team">Ensemble</T>}
+          </h1>
+        </WorkspaceBreadcrumbItem>
+      </WorkspaceBreadcrumb>
+      {children}
+    </WorkspacePageHeader>
+  );
+}
+
+export function EnsemblePage({ leadRef }: { readonly leadRef: ScopedThreadRef }) {
+  // Finished agents are left out of the thread list until their family is asked for.
+  useOpenThreadFamily(leadRef, true);
+  const shell = useQuietThreadShell(leadRef);
+  const snapshot = useEnsemble(leadRef);
+  return (
+    <SidebarInset
+      {...workspaceAreaProps("agents", 1)}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      {shell === null || snapshot === null ? (
+        <>
+          <EnsembleHeader title={shell?.title ?? null} />
+          <div className="flex flex-1 items-center justify-center p-6">
+            <Spinner tone="muted" size="lg" />
+          </div>
+        </>
+      ) : (
+        <Ensemble leadRef={leadRef} shell={shell} snapshot={snapshot} />
+      )}
+    </SidebarInset>
+  );
+}
+
+function Ensemble({
+  leadRef,
+  shell,
+  snapshot,
+}: {
+  readonly leadRef: ScopedThreadRef;
+  readonly shell: EnvironmentThreadShell;
+  readonly snapshot: EnsembleSnapshot;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { environmentId } = leadRef;
+  const { lead, members, chats, shells } = snapshot;
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
+  const interrupt = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
+  const [answering, setAnswering] = useState(false);
+  const [stopping, setStopping] = useState(false);
+
+  const workers = members.filter((member) => !member.checker);
+  const checkers = members.filter((member) => member.checker);
+  const planned = waitingParts(lead, members);
+  const requests = derivePendingThreadRequests(lead).userInputs;
+  const activeMembers = members.filter(isMemberActive);
+  // The lead's row also shows its agents' requests; here each one has its own card.
+  const leadStatus = resolveThreadListStatus({ ...shell, pendingSubagentRequest: null });
+  // A lead that ended its turn to wait for its agents counts as waiting until the last one ends.
+  const leadRuns =
+    leadStatus === "preparing" ||
+    leadStatus === "working" ||
+    (leadStatus === "waiting" && activeMembers.length === 0);
+  const working = leadRuns || requests.length > 0 || activeMembers.length > 0;
+  const planning = members.length === 0;
+  const finished = !working && !planning && shell.latestRun?.status === "completed";
+  const failed = !working && shell.latestRun?.status === "failed";
+  const needsApproval = [
+    ...(shell.hasPendingApprovals ? [{ key: "lead", member: null }] : []),
+    ...members
+      .filter((member) => shells.get(member.key)?.hasPendingApprovals === true)
+      .map((member) => ({ key: member.key, member })),
+  ];
+  const board = ensembleBoard({ leadThreadId: leadRef.threadId, lead, members, chats });
+  const lastReport = board.find(({ from, to }) => from === "lead" && to === "you")?.text;
+  const timing = ensembleTiming(lead, working);
+  const showsChecker = checkers.length > 0 || isEnsembleChat(lead);
+  const teamSize = workers.length + planned.length;
+  const columns = Math.min(Math.max(teamSize, 1), TEAM_COLUMNS);
+
+  const reportFailure = (result: AtomCommandResult<unknown, unknown>, title: string) => {
+    if (result._tag !== "Failure") return true;
+    if (!isAtomCommandInterrupted(result)) toastManager.add({ type: "error", title });
+    return false;
+  };
+  const answer = async (
+    request: ThreadPendingUserInput,
+    answers: Record<string, PendingUserInputAnswer>,
+  ) => {
+    setAnswering(true);
+    const result = await respond({
+      environmentId,
+      input: { threadId: leadRef.threadId, requestId: request.requestId, answers },
+    });
+    setAnswering(false);
+    return reportFailure(result, gt`Could not send the answer`);
+  };
+  const stopAll = async () => {
+    setStopping(true);
+    // The lead goes first, so that it does not start new work in place of a stopped agent.
+    const targets = [
+      ...(leadRuns || requests.length > 0 ? [{ threadId: leadRef.threadId }] : []),
+      ...activeMembers.flatMap((member) => {
+        const target = resolveSubagentStopTarget(member.tasks.at(-1)!);
+        return target === null ? [] : [target.input];
+      }),
+    ];
+    let stopped = true;
+    for (const input of targets) {
+      const result = await interrupt({ environmentId, input });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) stopped = false;
+    }
+    setStopping(false);
+    if (!stopped) toastManager.add({ type: "error", title: gt`Could not stop every agent` });
+  };
+  const openChat = (threadId: ThreadId) =>
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+    });
+  const openChanges = () => {
+    useRightPanelStore.getState().open(leadRef, "diff");
+    openChat(leadRef.threadId);
+  };
+
+  const questions = (inline: boolean) =>
+    requests.map((request) => (
+      <EnsembleQuestion
+        key={request.requestId}
+        request={request}
+        inline={inline}
+        disabled={answering || !canOperate}
+        onAnswer={(answers) => void answer(request, answers)}
+      />
+    ));
+  const leadTone: Tone =
+    requests.length > 0 || shell.hasPendingApprovals
+      ? "needsYou"
+      : leadRuns
+        ? "working"
+        : failed
+          ? "failed"
+          : finished
+            ? "done"
+            : "idle";
+  const leadLabel =
+    leadTone === "needsYou"
+      ? gt({ context: "agent that needs an answer from the user" })`Waiting for you`
+      : leadRuns
+        ? gt({ context: "agent status" })`Working`
+        : activeMembers.length > 0
+          ? gt({ context: "lead agent whose team is at work" })`Waiting for the team`
+          : failed
+            ? gt({ context: "agent status" })`Failed`
+            : finished
+              ? gt({ context: "agent status" })`Done`
+              : gt({ context: "agent that has nothing to do" })`Idle`;
+  const runningCount = activeMembers.length + (leadRuns ? 1 : 0);
+
+  return (
+    <>
+      <EnsembleHeader title={shell.title}>
+        <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
+          {timing === null ? null : <AgentElapsed compact agent={timing} />}
+          {runningCount > 0 ? (
+            <span>
+              <T>
+                Running: <Var>{runningCount}</Var>
+              </T>
+            </span>
+          ) : null}
+        </span>
+        {runningCount > 0 && canOperate ? (
+          <Button size="sm" variant="outline" disabled={stopping} onClick={() => void stopAll()}>
+            {stopping ? <Spinner size="sm" /> : <SquareIcon />}
+            <T>Stop all</T>
+          </Button>
+        ) : null}
+      </EnsembleHeader>
+      <div className="@container/page min-h-0 flex-1">
+        <div className="flex h-full flex-col overflow-y-auto @min-[50rem]/page:flex-row @min-[50rem]/page:overflow-hidden">
+          <div className="@container/map scrollbar-gutter-both min-w-0 flex-1 @min-[50rem]/page:overflow-y-auto">
+            <div className="mx-auto flex max-w-4xl flex-col p-4 @min-[35rem]/map:p-5">
+              <AgentCard
+                icon={<NetworkIcon />}
+                title={gt({ context: "the agent that leads a team of agents" })`Lead`}
+                threadRef={leadRef}
+                tone={leadTone}
+                status={leadLabel}
+                text={
+                  requests.length > 0 && !planning
+                    ? gt`It has a question for you on the board.`
+                    : finished
+                      ? lastReport
+                      : (latestWords(lead) ?? (working ? null : lastReport))
+                }
+                className="mx-auto w-full max-w-md"
+              >
+                {planning && requests.length > 0 ? (
+                  <div className="mt-3">{questions(true)}</div>
+                ) : null}
+                {finished ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button size="sm" onClick={openChanges}>
+                      <T>View changes</T>
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => openChat(leadRef.threadId)}>
+                      <T>Open chat</T>
+                    </Button>
+                  </div>
+                ) : null}
+              </AgentCard>
+              {teamSize > 0 ? (
+                <>
+                  <Wires columns={columns} />
+                  <div
+                    className="grid gap-2.5 @min-[35rem]/map:grid-cols-[repeat(var(--team-columns),minmax(0,1fr))]"
+                    style={{ "--team-columns": columns } as CSSProperties}
+                  >
+                    {workers.map((member) => (
+                      <MemberCard
+                        key={member.key}
+                        member={member}
+                        snapshot={snapshot}
+                        environmentId={environmentId}
+                      />
+                    ))}
+                    {planned.map((plannedPart) => (
+                      <AgentCard
+                        key={plannedPart.title}
+                        dashed
+                        icon={<CodeXmlIcon />}
+                        title={plannedPart.title}
+                        threadRef={null}
+                        tone="idle"
+                        status={gt({ context: "part of a plan" })`Not started`}
+                        text={plannedPart.brief}
+                      />
+                    ))}
+                  </div>
+                </>
+              ) : null}
+              {showsChecker && teamSize > 0 ? (
+                <>
+                  <Wires join columns={teamSize > TEAM_COLUMNS ? 1 : columns} />
+                  <div className="mx-auto flex w-full max-w-md flex-col gap-2.5">
+                    {checkers.map((member) => (
+                      <MemberCard
+                        key={member.key}
+                        member={member}
+                        snapshot={snapshot}
+                        environmentId={environmentId}
+                      />
+                    ))}
+                    {checkers.length === 0 ? (
+                      <AgentCard
+                        dashed
+                        icon={<ScanSearchIcon />}
+                        title={gt({ context: "agent that checks the work of others" })`Checker`}
+                        threadRef={null}
+                        tone="idle"
+                        status={gt({ context: "checking agent" })`Starts last`}
+                        text={gt`Opens the finished result and looks for mistakes.`}
+                      />
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
+              {teamSize === 0 && !leadRuns && requests.length === 0 ? (
+                <PageEmptyState
+                  className="pt-10"
+                  icon={<NetworkIcon />}
+                  title={gt`No team yet`}
+                  description={gt`When the lead gives work to other agents, they appear here.`}
+                />
+              ) : null}
+            </div>
+          </div>
+          <section
+            aria-label={gt({ context: "messages between agents" })`Board`}
+            className="shrink-0 border-t px-4 py-4 @min-[50rem]/page:w-72 @min-[50rem]/page:overflow-y-auto @min-[50rem]/page:border-s @min-[50rem]/page:border-t-0"
+          >
+            <h2 className="m-0 mb-3 flex items-center gap-2 text-sm font-semibold">
+              <MessageSquareTextIcon aria-hidden className="size-4 text-muted-foreground" />
+              <T context="messages between agents">Board</T>
+            </h2>
+            {!planning && requests.length > 0 ? (
+              <div className="mb-3 rounded-xl border border-warning/40 bg-warning-surface p-3">
+                {questions(false)}
+              </div>
+            ) : null}
+            {needsApproval.map(({ key, member }) => (
+              <div
+                key={key}
+                className="mb-3 flex flex-col items-start gap-2 rounded-xl border border-warning/40 bg-warning-surface p-3 text-sm"
+              >
+                <span dir="auto">
+                  {member === null ? (
+                    <T>The lead needs your approval.</T>
+                  ) : (
+                    <T>
+                      <Var>{member.title}</Var> needs your approval.
+                    </T>
+                  )}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openChat(member?.threadId ?? leadRef.threadId)}
+                >
+                  <T>Open chat</T>
+                </Button>
+              </div>
+            ))}
+            {board.length === 0 ? (
+              <p className="m-0 text-sm text-muted-foreground">
+                <T>Nothing yet. Here you will see who wrote what to whom.</T>
+              </p>
+            ) : (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                {board.map((message) => (
+                  <BoardMessage
+                    key={message.key}
+                    message={message}
+                    members={members}
+                    environmentId={environmentId}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      </div>
+      <LeadComposer
+        leadRef={leadRef}
+        shell={shell}
+        requests={requests}
+        disabled={!canOperate || answering}
+        onAnswer={answer}
+      />
+    </>
+  );
+}

@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
+import { NetworkIcon } from "lucide-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
@@ -12,6 +13,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import { AgentElapsed } from "../chat/AgentElapsed";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { RelativeTime } from "../RelativeTime";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   resolveThreadLastVisitedAt,
   resolveThreadStatusPill,
@@ -70,7 +72,33 @@ export function AgentMap({
             ?.get(node.thread.modelSelection.instanceId)}
         />
       ))}
+      {layout.nodes.map((node) =>
+        node.leads ? <EnsembleButton key={node.key} node={node} /> : null,
+      )}
     </div>
+  );
+}
+
+/** Sits where the lines to the agent's team leave its card. */
+function EnsembleButton({ node }: { readonly node: AgentMapNode<EnvironmentThreadShell> }) {
+  const gt = useGT();
+  const { thread } = node;
+  const label = gt`Open ensemble: ${{ title: thread.title }}`;
+  return (
+    <SharedTooltipTrigger
+      label={label}
+      render={
+        <Link
+          to="/agents"
+          search={{ lead: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) }}
+          aria-label={label}
+          style={{ left: node.x + AGENT_NODE_WIDTH, top: node.y + AGENT_NODE_HEIGHT / 2 }}
+          className="absolute flex size-6 -translate-1/2 items-center justify-center rounded-full border bg-card text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        />
+      }
+    >
+      <NetworkIcon aria-hidden className="size-3.5" />
+    </SharedTooltipTrigger>
   );
 }
 

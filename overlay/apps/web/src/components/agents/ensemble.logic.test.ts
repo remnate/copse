@@ -1,0 +1,429 @@
+import { ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  changedFileCount,
+  ensembleBoard,
+  ensembleMembers,
+  ensembleTiming,
+  excerpt,
+  hasEnsemble,
+  isEnsembleChat,
+  latestWords,
+  memberTiming,
+  plannedParts,
+  questionText,
+  taskBrief,
+  waitingParts,
+  type EnsembleChat,
+  type EnsembleTask,
+} from "./ensemble.logic";
+
+const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 24, 14, minute));
+const lead = ThreadId.make("lead");
+const dataAgent = ThreadId.make("data");
+const screenAgent = ThreadId.make("screen");
+const WORKER = "Read /home/me/.claude/skills/ensemble/worker.md and work by it.\n\n";
+const CHECKER = "Read /home/me/.claude/skills/ensemble/checker.md and work by it.\n\n";
+
+type Message = EnsembleChat["messages"][number];
+type Run = EnsembleChat["runs"][number];
+
+const task = (input: Partial<EnsembleTask> & Pick<EnsembleTask, "childThreadId">): EnsembleTask =>
+  ({
+    id: `task-${input.childThreadId}`,
+    origin: "app_owned",
+    title: "Data",
+    prompt: `${WORKER}Count the days.`,
+    result: null,
+    status: "running",
+    startedAt: at(0),
+    completedAt: null,
+    ...input,
+  }) as EnsembleTask;
+
+const message = (input: { readonly id: string } & Omit<Partial<Message>, "id">): Message =>
+  ({
+    role: "user",
+    creationSource: "web",
+    text: "",
+    runId: null,
+    createdAt: at(0),
+    ...input,
+  }) as unknown as Message;
+
+const run = (id: string, userMessageId: string, startedAt: number, completedAt: number | null) =>
+  ({
+    id,
+    userMessageId,
+    startedAt: at(startedAt),
+    completedAt: completedAt === null ? null : at(completedAt),
+  }) as unknown as Run;
+
+const chat = (input: Partial<EnsembleChat>): EnsembleChat => ({
+  messages: [],
+  subagents: [],
+  runs: [],
+  runtimeRequests: [],
+  turnItems: [],
+  checkpoints: [],
+  ...input,
+});
+
+const PLAN = `Three parts, no shared files.
+
+1. **Data**: count the days
+2. **Screen** — draw the page
+3. **Tests:** check odd months`;
+
+describe("plannedParts", () => {
+  it("reads the parts of a numbered plan", () => {
+    expect(plannedParts(PLAN)).toEqual([
+      { title: "Data", brief: "count the days" },
+      { title: "Screen", brief: "draw the page" },
+      { title: "Tests", brief: "check odd months" },
+    ]);
+  });
+
+  it("ignores a message with fewer than two parts or a long list", () => {
+    expect(plannedParts("1. **Data**: count the days")).toEqual([]);
+    expect(plannedParts("- **Point**: text\n".repeat(7))).toEqual([]);
+  });
+});
+
+describe("excerpt", () => {
+  it("keeps the first paragraph without markdown or the checker's count", () => {
+    expect(excerpt("**Problems: 2**\n\n- The `month` page [fails](x.md)\n\nMore")).toBe(
+      "The month page fails",
+    );
+    expect(excerpt("It works.\n- **Files:** a.js\n- **Branch:** b")).toBe("It works.");
+    expect(excerpt("Left to do:\n\n1. Tests\n2. Docs")).toBe("Left to do: 1. Tests");
+  });
+
+  it("cuts a long paragraph at a word", () => {
+    const text = excerpt("word ".repeat(100));
+    expect(text.length).toBeLessThanOrEqual(281);
+    expect(text.endsWith("word…")).toBe(true);
+  });
+});
+
+it("takes a task's first line after the role file", () => {
+  expect(taskBrief(`${WORKER}## Count the days\nDetails`)).toBe("Count the days");
+  expect(taskBrief(`Act as the review sub-agent for this task.\n\n${CHECKER}Try it.`)).toBe(
+    "Try it.",
+  );
+  expect(taskBrief(WORKER)).toBe("");
+});
+
+describe("questionText", () => {
+  it("leaves the parts of a plan to their cards", () => {
+    expect(questionText(`${PLAN}\n\n**Start?**`)).toBe("Three parts, no shared files.\n\nStart?");
+  });
+
+  it("keeps any other list", () => {
+    expect(questionText("Which one?\n- red\n- blue")).toBe("Which one? red blue");
+  });
+});
+
+describe("latestWords", () => {
+  const asked = message({ id: "asked" });
+  const said = message({ id: "said", role: "assistant", text: "Two files.\n\n- a.js" });
+
+  it("shows what the agent said last, without its list", () => {
+    const empty = message({ id: "empty", role: "assistant", text: " " });
+    expect(latestWords(chat({ messages: [asked, said, empty] }))).toBe("Two files.");
+  });
+
+  it("drops the words from before the last message to the agent", () => {
+    expect(latestWords(chat({ messages: [said, asked] }))).toBeNull();
+    expect(latestWords(chat({}))).toBeNull();
+  });
+});
+
+describe("ensembleMembers", () => {
+  it("joins the tasks of one agent and marks its second one", () => {
+    const members = ensembleMembers({
+      subagents: [
+        task({
+          childThreadId: dataAgent,
+          status: "completed",
+          completedAt: at(7),
+          result: "Done.",
+        }),
+        task({ childThreadId: screenAgent, title: "Screen", origin: "provider_native" }),
+        task({
+          childThreadId: dataAgent,
+          id: "again" as EnsembleTask["id"],
+          prompt: "Fix the empty month.",
+          startedAt: at(20),
+        }),
+      ],
+    });
+    expect(members).toHaveLength(1);
+    expect(members[0]).toMatchObject({
+      key: "data",
+      title: "Data",
+      checker: false,
+      state: "again",
+      brief: "Fix the empty month.",
+      report: null,
+    });
+    expect(memberTiming(members[0]!)).toEqual({
+      status: "running",
+      startedAt: "2026-12-24T14:13:00.000Z",
+      completedAt: null,
+    });
+  });
+
+  it("knows the checker by its role file and reads how many problems it found", () => {
+    const [checker] = ensembleMembers({
+      subagents: [
+        task({
+          childThreadId: dataAgent,
+          prompt: `${CHECKER}Check the page.`,
+          status: "completed",
+          completedAt: at(9),
+          result: "Problems: 1\n\nAn empty month shows NaN.",
+        }),
+      ],
+    });
+    const emptied = task({ childThreadId: dataAgent, prompt: "", threadId: lead });
+    const opened = message({ id: "task", senderThreadId: lead, text: `${CHECKER}Check the page.` });
+    const chats = new Map([["data", chat({ messages: [opened] })]]);
+    expect(ensembleMembers({ subagents: [emptied] }, chats)[0]).toMatchObject({
+      checker: true,
+      brief: "Check the page.",
+    });
+    expect(checker).toMatchObject({
+      checker: true,
+      problems: 1,
+      report: "An empty month shows NaN.",
+      state: "done",
+    });
+  });
+});
+
+describe("a stopped agent", () => {
+  const stopped = task({
+    childThreadId: dataAgent,
+    status: "interrupted",
+    completedAt: at(3),
+    result: "Child task ended with status interrupted.",
+  });
+
+  it("keeps its task on the card in place of T3 Code's notice", () => {
+    const [member] = ensembleMembers(chat({ subagents: [stopped] }));
+    expect(member).toMatchObject({ state: "stopped", brief: "Count the days.", report: null });
+    const board = ensembleBoard({
+      leadThreadId: lead,
+      lead: chat({ subagents: [stopped] }),
+      members: [member!],
+      chats: new Map(),
+    });
+    expect(board.map(({ text }) => text)).toEqual(["Count the days."]);
+  });
+});
+
+describe("waitingParts", () => {
+  const messages = [message({ id: "plan", role: "assistant", text: PLAN })];
+  const turnItems: EnsembleChat["turnItems"] = [];
+
+  it("shows the whole plan until work starts, then only what no agent took", () => {
+    expect(waitingParts({ messages, turnItems }, []).map((part) => part.title)).toEqual([
+      "Data",
+      "Screen",
+      "Tests",
+    ]);
+    expect(
+      waitingParts({ messages, turnItems }, [{ title: "data" }, { title: "Tests" }]).map(
+        ({ title }) => title,
+      ),
+    ).toEqual(["Screen"]);
+  });
+
+  it("reads the plan out of the question whether to start", () => {
+    const asked = {
+      type: "user_input_request",
+      questions: [{ id: "q", question: `${PLAN}\n\nStart?`, options: [] }],
+    } as unknown as EnsembleChat["turnItems"][number];
+    const parts = waitingParts({ messages: [], turnItems: [asked] }, [{ title: "Screen" }]);
+    expect(parts.map((part) => part.title)).toEqual(["Data", "Tests"]);
+  });
+
+  it("does not take a list in another chat for a plan", () => {
+    expect(waitingParts({ messages, turnItems }, [{ title: "Research" }])).toEqual([]);
+  });
+});
+
+it("tells an ensemble from other chats", () => {
+  const asked = [message({ id: "ask", text: "$ensemble build the month page" })];
+  expect(isEnsembleChat(chat({ messages: asked }))).toBe(true);
+  const delegated = chat({ subagents: [task({ childThreadId: dataAgent, prompt: "Look it up" })] });
+  expect(isEnsembleChat(delegated)).toBe(false);
+  expect(hasEnsemble(delegated)).toBe(true);
+  expect(hasEnsemble(chat({ messages: [message({ id: "ask", text: "My ensemble" })] }))).toBe(
+    false,
+  );
+});
+
+it("puts every message on the board once, newest first", () => {
+  const leadChat = chat({
+    messages: [
+      message({ id: "ask", text: "/ensemble Build the month page" }),
+      message({
+        id: "started",
+        role: "assistant",
+        text: "Two agents started.",
+        runId: "r1" as never,
+      }),
+      message({
+        id: "wake",
+        creationSource: "server",
+        text: "Delegated task finished",
+        createdAt: at(7),
+      }),
+      message({
+        id: "waits",
+        role: "assistant",
+        text: "Waiting for Screen.",
+        runId: "r2" as never,
+      }),
+      message({
+        id: "question",
+        creationSource: "mcp",
+        senderThreadId: screenAgent,
+        text: "Which hours?",
+        createdAt: at(10),
+      }),
+      message({ id: "report", role: "assistant", text: "All done.", runId: "r3" as never }),
+    ],
+    runs: [run("r1", "ask", 0, 2), run("r2", "wake", 7, 8), run("r3", "wake", 20, 22)],
+    subagents: [
+      task({
+        childThreadId: dataAgent,
+        status: "completed",
+        completedAt: at(7),
+        result: "Counted.",
+      }),
+      task({
+        childThreadId: screenAgent,
+        title: "Screen",
+        prompt: `${WORKER}Draw the page.`,
+        startedAt: at(1),
+        status: "completed",
+        completedAt: at(20),
+        result: "Drawn.",
+      }),
+    ],
+  });
+  // The lead's record of a finished task is cut on the wire; the agent's chat has all of it.
+  const screenChat = chat({
+    runs: [run("s1", "task", 1, 20)],
+    messages: [
+      message({
+        id: "drawn",
+        role: "assistant",
+        text: "The page is drawn.\n\nFiles: a, b",
+        runId: "s1" as never,
+      }),
+      message({
+        id: "task",
+        creationSource: "mcp",
+        senderThreadId: lead,
+        text: `${WORKER}Draw the page.`,
+        createdAt: at(1),
+      }),
+      message({
+        id: "reply",
+        creationSource: "mcp",
+        senderThreadId: lead,
+        text: "From the timer.",
+        createdAt: at(12),
+      }),
+    ],
+  });
+  const chats = new Map([["screen", screenChat]]);
+  expect(ensembleMembers(leadChat, chats)[1]?.report).toBe("The page is drawn.");
+  const board = ensembleBoard({
+    leadThreadId: lead,
+    lead: leadChat,
+    members: ensembleMembers(leadChat, chats),
+    chats,
+  });
+  const name = (party: (typeof board)[number]["from"]) =>
+    typeof party === "string" ? party : party.member;
+  expect(board.map(({ from, to, text }) => `${name(from)} > ${name(to)}: ${text}`)).toEqual([
+    "lead > you: All done.",
+    "screen > lead: The page is drawn.",
+    "lead > screen: From the timer.",
+    "screen > lead: Which hours?",
+    "data > lead: Counted.",
+    "lead > you: Two agents started.",
+    "lead > screen: Draw the page.",
+    "you > lead: Build the month page",
+    "lead > data: Count the days.",
+  ]);
+});
+
+it("puts an answered question on the board and leaves an open one to its card", () => {
+  const item = (requestId: string) => ({
+    type: "user_input_request",
+    requestId,
+    questions: [
+      { id: "q", question: "Which hours?", options: [{ label: "Timer", value: "timer" }] },
+    ],
+  });
+  const request = (id: string, status: string) => ({
+    id,
+    kind: "user_input",
+    status,
+    createdAt: at(1),
+    resolvedAt: status === "resolved" ? at(2) : null,
+    ...(status === "resolved" ? { answers: { q: "timer" } } : {}),
+  });
+  const leadChat = chat({
+    messages: [message({ id: "copy", text: "Which hours?\nTimer", createdAt: at(2) })],
+    turnItems: [item("one"), item("two")] as unknown as EnsembleChat["turnItems"],
+    runtimeRequests: [
+      request("one", "resolved"),
+      request("two", "pending"),
+    ] as unknown as EnsembleChat["runtimeRequests"],
+  });
+  const board = ensembleBoard({
+    leadThreadId: lead,
+    lead: leadChat,
+    members: [],
+    chats: new Map(),
+  });
+  expect(board.map(({ from, to, text }) => [from, to, text])).toEqual([
+    ["you", "lead", "Timer"],
+    ["lead", "you", "Which hours?"],
+  ]);
+});
+
+it("counts each changed file once, also when the list arrives cut", () => {
+  const checkpoint = (paths: ReadonlyArray<string>, extra: object = {}) => ({
+    status: "ready",
+    appRunOrdinal: 1,
+    files: paths.map((path) => ({ path })),
+    ...extra,
+  });
+  const count = (checkpoints: ReadonlyArray<object>) =>
+    changedFileCount({ checkpoints: checkpoints as unknown as EnsembleChat["checkpoints"] });
+  expect(count([])).toBe(0);
+  expect(count([checkpoint(["a", "b"]), checkpoint(["b", "c"])])).toBe(3);
+  expect(count([checkpoint(["a"], { appRunOrdinal: null })])).toBe(0);
+  expect(count([checkpoint(["a"], { filesTotal: { count: 40 } })])).toBe(40);
+});
+
+it("measures from the first run to the last end", () => {
+  const runs = [run("r1", "ask", 0, 2), run("r2", "wake", 7, 9)];
+  expect(ensembleTiming({ runs }, false)).toEqual({
+    status: "completed",
+    startedAt: "2026-12-24T14:00:00.000Z",
+    completedAt: "2026-12-24T14:09:00.000Z",
+  });
+  expect(ensembleTiming({ runs }, true)?.completedAt).toBeNull();
+  expect(ensembleTiming({ runs: [] }, true)).toBeNull();
+});

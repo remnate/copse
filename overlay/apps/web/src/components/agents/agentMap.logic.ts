@@ -26,6 +26,8 @@ export interface AgentMapNode<T extends AgentMapThread> {
   readonly running: boolean;
   /** Running subagents the provider reports without giving them a thread of their own. */
   readonly unlistedSubagents: number;
+  /** Whether it gave work to other agents, so it has an ensemble to open. */
+  readonly leads: boolean;
   readonly x: number;
   readonly y: number;
 }
@@ -218,6 +220,7 @@ export function layoutAgentMap<T extends AgentMapThread>(
       thread: entry.thread,
       running: entry.running,
       unlistedSubagents: Math.max(0, (entry.thread.runningSubagentCount ?? 0) - listed.length),
+      leads: children.some((child) => child.parent!.kind !== "fork"),
       x,
       y,
     });

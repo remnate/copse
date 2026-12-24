@@ -1,0 +1,458 @@
+import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
+import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2Subagent,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+
+/** What the ensemble page reads of the lead's chat and of each agent's chat. */
+export type EnsembleChat = Pick<
+  ThreadStructure,
+  "messages" | "subagents" | "runs" | "runtimeRequests" | "turnItems" | "checkpoints"
+>;
+export type EnsembleTask = OrchestrationV2Subagent;
+
+export interface PlannedPart {
+  readonly title: string;
+  readonly brief: string;
+}
+
+export type EnsembleMemberState = "working" | "again" | "done" | "failed" | "stopped";
+
+export interface EnsembleMember {
+  /** The agent's chat, or its task while it has no chat here. */
+  readonly key: string;
+  readonly threadId: ThreadId | null;
+  readonly title: string;
+  readonly checker: boolean;
+  /** The first line of the latest task. */
+  readonly brief: string;
+  /** What the agent answered to its latest task. */
+  readonly report: string | null;
+  /** The number a checker put in its `Problems: N` line. */
+  readonly problems: number | null;
+  readonly state: EnsembleMemberState;
+  /** Oldest first: the first task, then each one the lead sent after it. */
+  readonly tasks: ReadonlyArray<EnsembleTask>;
+}
+
+export type EnsembleParty = "you" | "lead" | { readonly member: string };
+
+export interface EnsembleMessage {
+  readonly key: string;
+  readonly at: number;
+  readonly from: EnsembleParty;
+  readonly to: EnsembleParty;
+  readonly text: string;
+}
+
+const MAX_PLANNED_PARTS = 6;
+const MAX_EXCERPT_LENGTH = 280;
+const MAX_BOARD_MESSAGES = 60;
+
+const ENSEMBLE_COMMAND = /^\s*[/$]ensemble\b[ \t]*/iu;
+const ROLE_FILE = /\bensemble\/(?:worker|checker)\.md\b/iu;
+const CHECKER_FILE = /\bensemble\/checker\.md\b/iu;
+const PROBLEMS_LINE = /^[\s*_#]*problems[\s*_]*:[\s*_]*(\d+)[^\n]*\n?/iu;
+/** The line T3 Code puts before a task that names a role. */
+const ROLE_LINE = /^act as the \w+ sub-agent for this task\.\s*$/iu;
+/** The result T3 Code writes for a task that ended without an answer. */
+const NO_ANSWER = /^child task ended with status \w+\.\s*$/iu;
+/** A blank line, or a line break before a list item. */
+const PARAGRAPH_END = /\n\s*\n|\n(?=\s*(?:[-*]|\d+[.)])\s)/u;
+const PLAN_ITEM = /^\s*(?:\d+[.)]|[-*])\s+\*\*(.+?)\*\*\s*[:—–-]?\s*(\S.*)$/u;
+
+/** Markdown as one plain paragraph. */
+function plainText(markdown: string): string {
+  return markdown
+    .replace(/```[^\n]*\n[\s\S]*?(?:```|$)/gu, " ")
+    .replace(/!?\[([^\]]*)\]\([^)\s]*\)/gu, "$1")
+    .replace(/^\s*(?:#{1,6}|>|[-*])\s+/gmu, "")
+    .replace(/\*\*|__|`/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/** The opening paragraph, cut at a word. One that ends in a colon brings what it announces. */
+export function excerpt(markdown: string): string {
+  let text = "";
+  for (const block of markdown.replace(PROBLEMS_LINE, "").split(PARAGRAPH_END)) {
+    text = `${text} ${plainText(block)}`.trim();
+    if (text.length > 0 && !text.endsWith(":")) break;
+  }
+  if (text.length <= MAX_EXCERPT_LENGTH) return text;
+  const cut = text.lastIndexOf(" ", MAX_EXCERPT_LENGTH);
+  return `${text.slice(0, cut > 0 ? cut : MAX_EXCERPT_LENGTH)}…`;
+}
+
+/** The parts a lead's message lists as `1. **Title**: what to do`. */
+export function plannedParts(markdown: string): ReadonlyArray<PlannedPart> {
+  const parts = markdown.split("\n").flatMap((line) => {
+    const match = PLAN_ITEM.exec(line);
+    if (match === null) return [];
+    return [{ title: plainText(match[1]!).replace(/[:.]$/u, ""), brief: plainText(match[2]!) }];
+  });
+  return parts.length >= 2 && parts.length <= MAX_PLANNED_PARTS ? parts : [];
+}
+
+/** A question as plain paragraphs, without the parts of a plan, which have cards of their own. */
+export function questionText(markdown: string): string {
+  const text =
+    plannedParts(markdown).length === 0
+      ? markdown
+      : markdown
+          .split("\n")
+          .filter((line) => !PLAN_ITEM.test(line))
+          .join("\n");
+  return text
+    .split(/\n\s*\n/u)
+    .map(plainText)
+    .filter((paragraph) => paragraph.length > 0)
+    .join("\n\n");
+}
+
+/** The task's first line of its own, after the lines that only name a role. */
+export function taskBrief(prompt: string): string {
+  const line = prompt
+    .split("\n")
+    .filter((candidate) => !ROLE_FILE.test(candidate) && !ROLE_LINE.test(candidate.trim()))
+    .map(plainText)
+    .find((candidate) => candidate.length > 0);
+  return line === undefined ? "" : excerpt(line);
+}
+
+/** What the user wrote, here or through a program of theirs: not another agent, and not a notice. */
+const isUserMessage = (message: EnsembleChat["messages"][number]) =>
+  message.role === "user" &&
+  message.senderThreadId === undefined &&
+  message.linkedSender === undefined &&
+  message.creationSource !== "server" &&
+  message.creationSource !== "provider" &&
+  message.notification === undefined &&
+  message.delegatedCompletion === undefined &&
+  message.idleCompaction === undefined;
+
+const withoutCommand = (text: string) => text.replace(ENSEMBLE_COMMAND, "");
+
+const ownTasks = (chat: Pick<EnsembleChat, "subagents">) =>
+  chat.subagents.filter((task) => task.origin === "app_owned");
+
+/** Whether the ensemble skill leads this chat. */
+export function isEnsembleChat(chat: Pick<EnsembleChat, "messages" | "subagents">): boolean {
+  return (
+    chat.messages.some(
+      (message) => isUserMessage(message) && ENSEMBLE_COMMAND.test(message.text),
+    ) || ownTasks(chat).some((task) => ROLE_FILE.test(task.prompt))
+  );
+}
+
+/** Whether the chat has a team to show: the skill leads it, or it gave work to other agents. */
+export const hasEnsemble = (chat: Pick<EnsembleChat, "messages" | "subagents">): boolean =>
+  ownTasks(chat).length > 0 || isEnsembleChat(chat);
+
+function memberState(tasks: ReadonlyArray<EnsembleTask>): EnsembleMemberState {
+  const { status } = tasks.at(-1)!;
+  if (isOrchestrationV2WorkActive(status)) return tasks.length > 1 ? "again" : "working";
+  if (status === "failed") return "failed";
+  return status === "cancelled" || status === "interrupted" ? "stopped" : "done";
+}
+
+/** What an agent said since it was last written to. */
+export function latestWords(chat: Pick<EnsembleChat, "messages">): string | null {
+  const last = chat.messages.findLast(
+    (message) => message.role === "user" || message.text.trim().length > 0,
+  );
+  return last?.role === "assistant" ? excerpt(last.text) || null : null;
+}
+
+/** The agent's last words in a run, once the run has ended. */
+function runReport(chat: Pick<EnsembleChat, "messages">, run: EnsembleChat["runs"][number]) {
+  if (run.completedAt === null) return null;
+  return (
+    chat.messages.findLast(
+      (message) =>
+        message.role === "assistant" && message.runId === run.id && message.text.trim().length > 0,
+    ) ?? null
+  );
+}
+
+const taskResult = ({ result }: EnsembleTask) =>
+  result === null || NO_ANSWER.test(result) ? null : result;
+
+/**
+ * What the latest task asked and what came back. The lead's records shorten both once a task has
+ * ended, so the agent's own chat goes first.
+ */
+function memberWords(latest: EnsembleTask, chat: EnsembleChat | undefined) {
+  if (chat === undefined) return { prompt: latest.prompt, result: taskResult(latest) };
+  const sent = chat.messages.findLast(
+    (message) => message.role === "user" && message.senderThreadId === latest.threadId,
+  );
+  const reports = chat.runs.flatMap((run) => runReport(chat, run) ?? []);
+  return {
+    prompt: sent?.text ?? latest.prompt,
+    result: latest.completedAt === null ? null : (reports.at(-1)?.text ?? taskResult(latest)),
+  };
+}
+
+/** The agents the lead gave work to, in the order they started. */
+export function ensembleMembers(
+  chat: Pick<EnsembleChat, "subagents">,
+  chats: ReadonlyMap<string, EnsembleChat> = new Map(),
+): ReadonlyArray<EnsembleMember> {
+  const byKey = new Map<string, EnsembleTask[]>();
+  for (const task of ownTasks(chat)) {
+    const key = task.childThreadId ?? task.remoteChild?.threadId ?? task.id;
+    const tasks = byKey.get(key);
+    if (tasks === undefined) byKey.set(key, [task]);
+    else tasks.push(task);
+  }
+  return [...byKey].map(([key, tasks]) => {
+    const first = tasks[0]!;
+    const latest = tasks.at(-1)!;
+    const memberChat = chats.get(key);
+    // The lead's record of an ended task can come without its text.
+    const checker =
+      tasks.some((task) => CHECKER_FILE.test(task.prompt)) ||
+      memberChat?.messages.some(({ role, text }) => role === "user" && CHECKER_FILE.test(text)) ===
+        true;
+    const { prompt, result } = memberWords(latest, memberChat);
+    const problems = checker ? PROBLEMS_LINE.exec(result ?? "")?.[1] : undefined;
+    return {
+      key,
+      threadId: first.childThreadId,
+      title: formatSubagentDisplayTitle(first.title?.trim() || promptTitle(first.prompt) || key),
+      checker,
+      brief: taskBrief(prompt),
+      report: result === null ? null : excerpt(result) || null,
+      problems: problems === undefined ? null : Number(problems),
+      state: memberState(tasks),
+      tasks,
+    };
+  });
+}
+
+export const isMemberActive = (member: Pick<EnsembleMember, "state">): boolean =>
+  member.state === "working" || member.state === "again";
+
+/** Parts of the lead's plan that no agent has started. */
+export function waitingParts(
+  chat: Pick<EnsembleChat, "messages" | "turnItems">,
+  members: ReadonlyArray<Pick<EnsembleMember, "title">>,
+): ReadonlyArray<PlannedPart> {
+  // The plan comes inside the question whether to start; without a question tool, in a message.
+  const plans = [
+    ...chat.messages.flatMap(({ role, text }) => (role === "assistant" ? [text] : [])),
+    ...chat.turnItems.flatMap((item) =>
+      item.type === "user_input_request" ? item.questions.map(({ question }) => question) : [],
+    ),
+  ]
+    .map(plannedParts)
+    .filter((parts) => parts.length > 0);
+  const started = new Set(members.map((member) => member.title.toLowerCase()));
+  // A final report can list the same parts, so once work starts only the plan it began from counts.
+  const plan =
+    members.length === 0
+      ? plans.at(-1)
+      : plans.findLast((parts) => parts.some((part) => started.has(part.title.toLowerCase())));
+  return plan?.filter((part) => !started.has(part.title.toLowerCase())) ?? [];
+}
+
+/** An agent's working time as one span, so a second task goes on counting from the first. */
+export function memberTiming(member: Pick<EnsembleMember, "tasks">) {
+  const latest = member.tasks.at(-1)!;
+  const before = member.tasks.slice(0, -1).reduce((total, { startedAt, completedAt }) => {
+    if (startedAt === null || completedAt === null) return total;
+    return total + DateTime.toEpochMillis(completedAt) - DateTime.toEpochMillis(startedAt);
+  }, 0);
+  return {
+    status: latest.status,
+    startedAt:
+      latest.startedAt === null
+        ? null
+        : new Date(DateTime.toEpochMillis(latest.startedAt) - before).toISOString(),
+    completedAt: latest.completedAt === null ? null : DateTime.formatIso(latest.completedAt),
+  };
+}
+
+/** How many files the agent's runs changed. */
+export function changedFileCount(chat: Pick<EnsembleChat, "checkpoints">): number {
+  const checkpoints = chat.checkpoints.filter(
+    (checkpoint) => checkpoint.status === "ready" && checkpoint.appRunOrdinal !== null,
+  );
+  const paths = new Set(checkpoints.flatMap(({ files }) => files.map((file) => file.path)));
+  // A long list arrives cut, with its full length beside it.
+  return Math.max(paths.size, ...checkpoints.map(({ filesTotal }) => filesTotal?.count ?? 0));
+}
+
+/** Time from the first run to now, or to the end once nothing works any more. */
+export function ensembleTiming(chat: Pick<EnsembleChat, "runs">, working: boolean) {
+  const starts = chat.runs.flatMap((run) =>
+    run.startedAt === null ? [] : [DateTime.toEpochMillis(run.startedAt)],
+  );
+  const ends = chat.runs.flatMap((run) =>
+    run.completedAt === null ? [] : [DateTime.toEpochMillis(run.completedAt)],
+  );
+  if (starts.length === 0 || (!working && ends.length === 0)) return null;
+  return {
+    status: working ? ("running" as const) : ("completed" as const),
+    startedAt: new Date(Math.min(...starts)).toISOString(),
+    completedAt: working ? null : new Date(Math.max(...ends)).toISOString(),
+  };
+}
+
+function answerText(
+  question: { readonly options: ReadonlyArray<{ label: string; value?: string | undefined }> },
+  answer: unknown,
+): string {
+  return (Array.isArray(answer) ? answer : [answer])
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => question.options.find((option) => option.value === value)?.label ?? value)
+    .join(", ");
+}
+
+/** The questions one chat asked and the answers it got, as messages between the two sides. */
+function questionMessages(
+  chat: Pick<EnsembleChat, "runtimeRequests" | "turnItems">,
+  asker: EnsembleParty,
+  answerer: EnsembleParty,
+): ReadonlyArray<EnsembleMessage> {
+  return chat.runtimeRequests.flatMap((request) => {
+    if (request.kind !== "user_input") return [];
+    // The lead's open question has a card of its own.
+    if (request.status === "pending" && asker === "lead") return [];
+    const item = chat.turnItems.findLast(
+      (candidate) => candidate.type === "user_input_request" && candidate.requestId === request.id,
+    );
+    if (item?.type !== "user_input_request") return [];
+    const asked: EnsembleMessage = {
+      key: `${request.id}:question`,
+      at: DateTime.toEpochMillis(request.createdAt),
+      from: asker,
+      to: answerer,
+      text: item.questions.map((question) => questionText(question.question)).join(" "),
+    };
+    const answer = item.questions
+      .map((question) => answerText(question, request.answers?.[question.id]))
+      .filter((text) => text.length > 0)
+      .join(". ");
+    if (request.resolvedAt === null || answer.length === 0) return [asked];
+    return [
+      asked,
+      {
+        key: `${request.id}:answer`,
+        at: DateTime.toEpochMillis(request.resolvedAt),
+        from: answerer,
+        to: asker,
+        text: answer,
+      },
+    ];
+  });
+}
+
+/** What the lead said to the user: the end of each run they started, and of the last one. */
+function leadReports(chat: Pick<EnsembleChat, "messages" | "runs" | "subagents">) {
+  const byId = new Map(chat.messages.map((message) => [message.id, message]));
+  const tasks = ownTasks(chat);
+  return chat.runs.flatMap((run): EnsembleMessage[] => {
+    if (run.completedAt === null) return [];
+    const completedAt = DateTime.toEpochMillis(run.completedAt);
+    const trigger = byId.get(run.userMessageId);
+    const workWentOn = tasks.some(
+      (task) =>
+        task.startedAt !== null &&
+        DateTime.toEpochMillis(task.startedAt) <= completedAt &&
+        (task.completedAt === null || DateTime.toEpochMillis(task.completedAt) > completedAt),
+    );
+    // Between two results the lead only notes that it waits for the others.
+    if (workWentOn && (trigger === undefined || !isUserMessage(trigger))) return [];
+    const last = runReport(chat, run);
+    if (last === null) return [];
+    const text = excerpt(last.text);
+    return text ? [{ key: last.id, at: completedAt, from: "lead", to: "you", text }] : [];
+  });
+}
+
+/** The two sides of an agent whose chat is not loaded, from the lead's record of its tasks. */
+function taskMessages(member: EnsembleMember): ReadonlyArray<EnsembleMessage> {
+  const party: EnsembleParty = { member: member.key };
+  return member.tasks.flatMap((task) => {
+    const brief = task.startedAt === null ? "" : taskBrief(task.prompt);
+    const report = task.completedAt === null ? "" : excerpt(taskResult(task) ?? "");
+    const message = (key: string, at: DateTime.Utc, text: string) => ({
+      key: `${task.id}:${key}`,
+      at: DateTime.toEpochMillis(at),
+      text,
+    });
+    return [
+      ...(brief ? [{ ...message("task", task.startedAt!, brief), from: "lead", to: party }] : []),
+      ...(report
+        ? [{ ...message("report", task.completedAt!, report), from: party, to: "lead" }]
+        : []),
+    ] as EnsembleMessage[];
+  });
+}
+
+/** Who wrote what to whom, newest first. */
+export function ensembleBoard(input: {
+  readonly leadThreadId: ThreadId;
+  readonly lead: EnsembleChat;
+  readonly members: ReadonlyArray<EnsembleMember>;
+  readonly chats: ReadonlyMap<string, EnsembleChat>;
+}): ReadonlyArray<EnsembleMessage> {
+  const { leadThreadId, lead, members, chats } = input;
+  const memberKeys = new Set(members.map((member) => member.key));
+  const senderOf = (message: EnsembleChat["messages"][number]): EnsembleParty | null => {
+    if (isUserMessage(message)) return "you";
+    if (message.senderThreadId === undefined) return null;
+    if (message.senderThreadId === leadThreadId) return "lead";
+    return memberKeys.has(message.senderThreadId) ? { member: message.senderThreadId } : null;
+  };
+  const received = (chat: EnsembleChat, to: EnsembleParty): ReadonlyArray<EnsembleMessage> => {
+    // An answer can come back into the chat as a message that repeats its question.
+    const asked = chat.turnItems.flatMap((item) =>
+      item.type === "user_input_request" ? item.questions.map(({ question }) => question) : [],
+    );
+    return chat.messages.flatMap((message) => {
+      const from = message.role === "user" ? senderOf(message) : null;
+      if (from === null || asked.some((question) => message.text.startsWith(question))) return [];
+      const text =
+        from === "lead" ? taskBrief(message.text) : excerpt(withoutCommand(message.text));
+      const at = DateTime.toEpochMillis(message.createdAt);
+      return text ? [{ key: message.id, at, from, to, text }] : [];
+    });
+  };
+  const memberMessages = (member: EnsembleMember): ReadonlyArray<EnsembleMessage> => {
+    const chat = chats.get(member.key);
+    if (chat === undefined) return taskMessages(member);
+    const party: EnsembleParty = { member: member.key };
+    const triggers = new Map(chat.messages.map((message) => [message.id, message]));
+    const reports = chat.runs.flatMap((run): EnsembleMessage[] => {
+      const last = runReport(chat, run);
+      const text = last === null ? "" : excerpt(last.text);
+      if (last === null || !text) return [];
+      const trigger = triggers.get(run.userMessageId);
+      return [
+        {
+          key: last.id,
+          at: DateTime.toEpochMillis(run.completedAt!),
+          from: party,
+          to: trigger !== undefined && isUserMessage(trigger) ? "you" : "lead",
+          text,
+        },
+      ];
+    });
+    return [...received(chat, party), ...reports, ...questionMessages(chat, party, "lead")];
+  };
+  return [
+    ...received(lead, "lead"),
+    ...leadReports(lead),
+    ...questionMessages(lead, "lead", "you"),
+    ...members.flatMap(memberMessages),
+  ]
+    .toSorted((a, b) => b.at - a.at)
+    .slice(0, MAX_BOARD_MESSAGES);
+}

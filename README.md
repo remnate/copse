@@ -13,6 +13,25 @@ It also adds tabs for thread groups under the chat list, so you can look at one 
 
 The screenshot shows replayed demo agents.
 
+## Ensemble
+
+One agent leads, two or three do the work, and one checks the result at the end. The page shows who does what, who wrote what to whom, and how far they are.
+
+![A lead agent with two finished workers and a checker at work. A board on the right lists the messages between them.](docs/ensemble.png)
+
+- The lead shows its plan and asks before it starts anyone.
+- Answer its questions, write to it, or stop everyone from the same page.
+- Open the page from the button in the chat's header, or from the lead's card on the map.
+
+The page follows any chat whose agent handed work to others. The roles come from a Claude Code skill in this repository:
+
+```sh
+mkdir -p ~/.claude/skills
+cp -r skills/ensemble ~/.claude/skills/
+```
+
+Then write `$ensemble` and the task in a new chat. It only starts when you ask for it. A team uses several times more tokens than one agent, so keep it for work that splits into separate parts.
+
 ## Install
 
 Copse replaces only the web interface of the T3 Code desktop app. The app, its server and your data stay as they are.
@@ -33,8 +52,9 @@ To turn off T3 Code's usage analytics, start the app with `T3CODE_TELEMETRY_ENAB
 
 | Path | Content |
 |---|---|
-| [`overlay/`](overlay) | New and replaced files: the map, the group tabs, their tests, the Copse mark and icons |
+| [`overlay/`](overlay) | New and replaced files: the map, the ensemble page, the group tabs, their tests, the Copse mark and icons |
 | [`patches/hooks.patch`](patches/hooks.patch) | Small edits to existing files: the menu entries, the route, the name, Russian strings |
+| [`skills/ensemble/`](skills/ensemble) | Instructions for the lead, the workers and the checker |
 | `build.sh` | Fetches the T3 Code release, applies both, runs the map's and the sidebar's tests and builds |
 | `export.sh` | Rewrites `overlay/` and `patches/` from a working checkout |
 
@@ -42,7 +62,7 @@ There is no copy of T3 Code in this repository, so a new release only needs a ne
 
 ## Status
 
-Built and tested on Linux with T3 Code 0.1.17. The map was checked in a browser with replayed agents, not yet in the desktop window. macOS is untested.
+Built and tested on Linux with T3 Code 0.1.17. The ensemble was tried on small web pages with Claude Sonnet 5.6. Larger tasks, other models and agents that ask for permission are untested, and so is macOS.
 
 ## License
 

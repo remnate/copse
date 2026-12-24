@@ -220,6 +220,26 @@ index 00df0acc59..d4236f7f5b 100644
        <SidebarChromeFooter isElectron={isElectron} />
      </SidebarFolderDrop>
    );
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index 80eb2b4a99..fb842ece39 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -52,6 +52,7 @@ import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
+ import { textDirection } from "~/textDirection";
+ import { useClientSettings } from "../../hooks/useSettings";
++import { EnsembleLink } from "../agents/EnsembleLink";
+ import { GuestShareIndicator } from "./GuestShareControls";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+@@ -454,6 +455,7 @@ export const ChatHeader = memo(function ChatHeader({
+           ) : null}
+         </WorkspaceBreadcrumbItem>
+       </WorkspaceBreadcrumb>
++      {isServerThread ? <EnsembleLink threadRef={activeThreadRef} /> : null}
+       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+     </div>
+   );
 diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
 index 28c7d064bf..ff34b9bfe6 100644
 --- a/apps/web/src/components/sidebar/SidebarChrome.tsx
@@ -312,10 +332,10 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 6e23e9bbe1..ac3f25ae45 100644
+index 6e23e9bbe1..1b8317dc31 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -25314,5 +25314,25 @@
+@@ -25314,5 +25314,57 @@
    "db7510b9fd01d062": "Переопределения",
    "4b0d04596075e4c8": "Все репозитории используют аккаунт по умолчанию. Добавьте переопределение, чтобы использовать другой вход для владельца или репозитория.",
    "1c62629150f90c20": "Все репозитории этого владельца",
@@ -340,7 +360,39 @@ index 6e23e9bbe1..ac3f25ae45 100644
 +  "4145c83239b0474e": "Закончил",
 +  "6eab5814c8912290": "Все",
 +  "019f0932992c6c54": "В одну строку",
-+  "b03fb3a84fd03fb0": "Подробные строки"
++  "b03fb3a84fd03fb0": "Подробные строки",
++  "1e07da53fe173f6d": ["Открыть ансамбль: ", ["title"]],
++  "5a50e41408f0cd72": "Открыть ансамбль",
++  "54989323d3c7022d": "Есть вопрос",
++  "9ee59ea32d0005e8": "Работает",
++  "c294c9224b661fbc": "Дорабатывает",
++  "e548cb5662316bd9": "Путь: ансамбль",
++  "d5c3087874b4aaba": "Не удалось отправить ответ",
++  "4038b3c98742416f": "Не удалось остановить всех агентов",
++  "589f770b6954c049": "Ждёт тебя",
++  "c67b74b22321cd14": "Ждёт команду",
++  "3a153d61eb5c82e5": "Ведущий",
++  "bebdc516be6dea42": "На доске есть вопрос для тебя.",
++  "b8ad0aa5d3d37c7d": "Ещё не начато",
++  "0b6c65b598db90e3": "Проверяющий",
++  "43e7e86c43ffcc43": "Начнёт последним",
++  "638fbffcfe4c1548": "Откроет готовый результат и поищет ошибки.",
++  "ec1b0b35b93d0c88": "Команды пока нет",
++  "d1392a643f4eaff5": "Когда ведущий раздаст работу другим агентам, они появятся здесь.",
++  "9b5365dd7f5b2917": "Доска",
++  "8c7bf9e9d4370fbd": "Ты",
++  "c3c1eb6d251a498d": "Ведущий",
++  "efed3d6fe286eac1": "Ансамбль",
++  "22846f707d082550": "Остановить всех",
++  "7321239f9f7b70e3": "Посмотреть изменения",
++  "2984f8b31063f5b7": ["Нашёл: ", ["count"]],
++  "e555cb0272399bae": "Написать ведущему",
++  "c89a8c898736ef8c": "Ответить ведущему своими словами",
++  "d9829ff416cd9e16": "Не удалось отправить сообщение",
++  "6706ff0a03a680bd": "Доска",
++  "c04bf81e28e3ce0a": "Ведущему нужно твоё разрешение.",
++  "02f7c9933ec77c1e": ["Нужно твоё разрешение: ", { "i": 1, "v": "v" }, "."],
++  "4daed62b6d780a8b": "Пока пусто. Здесь будет видно, кто кому что написал."
  }
 diff --git a/apps/web/src/routeTree.gen.ts b/apps/web/src/routeTree.gen.ts
 index adae0ab091..d4fa5fc3dc 100644
