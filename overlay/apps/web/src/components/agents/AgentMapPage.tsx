@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
@@ -17,7 +21,12 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { AgentMap } from "./AgentMap";
-import { layoutAgentMap, recentFamilyRoots } from "./agentMap.logic";
+import {
+  layoutAgentMap,
+  recentFamilyRoots,
+  type AgentMapView as AgentMapViewName,
+} from "./agentMap.logic";
+import { EnsemblePage } from "./EnsemblePage";
 
 /** Holds one chat's finished subagents in the thread rows while it is mounted. */
 function LoadThreadFamily({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
@@ -26,9 +35,19 @@ function LoadThreadFamily({ threadRef }: { readonly threadRef: ScopedThreadRef }
 }
 
 export function AgentMapPage() {
+  const { lead, view } = useSearch({ from: "/_chat/agents" });
+  const leadRef = lead === undefined ? null : parseScopedThreadKey(lead);
+  // The page keeps typed text, which must not follow to another lead.
+  return leadRef === null ? (
+    <AgentMapView view={view ?? "running"} />
+  ) : (
+    <EnsemblePage key={lead} leadRef={leadRef} />
+  );
+}
+
+function AgentMapView({ view }: { readonly view: AgentMapViewName }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const view = useSearch({ from: "/_chat/agents" }).view ?? "running";
   const threads = useQuietThreadShells();
   const providers = useAtomValue(sidebarProviderEntriesAtom);
   const layout = layoutAgentMap(threads, view);
