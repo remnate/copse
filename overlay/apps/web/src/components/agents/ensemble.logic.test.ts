@@ -143,6 +143,31 @@ describe("latestWords", () => {
 });
 
 describe("ensembleMembers", () => {
+  it("distinguishes workers from the final checker in a Codex-led review", () => {
+    const skill = "/home/me/.agents/skills/ensemble";
+    const review = (file: string, brief: string) =>
+      `Act as the review sub-agent for this task.\n\nRead ${skill}/${file}.md and work by it.\n${brief}`;
+    const leadChat = chat({
+      subagents: [
+        task({ childThreadId: dataAgent, prompt: review("worker", "Review persistence.") }),
+        task({ childThreadId: screenAgent, prompt: review("worker", "Review rendering.") }),
+        task({
+          childThreadId: ThreadId.make("checker"),
+          prompt: review("checker", "Verify both findings."),
+          status: "completed",
+          completedAt: at(9),
+          result: "Problems: 2\n\nBoth issues confirmed.",
+        }),
+      ],
+    });
+    expect(isEnsembleChat(leadChat)).toBe(true);
+    expect(ensembleMembers(leadChat)).toMatchObject([
+      { checker: false, brief: "Review persistence." },
+      { checker: false, brief: "Review rendering." },
+      { checker: true, brief: "Verify both findings.", problems: 2 },
+    ]);
+  });
+
   it("joins the tasks of one agent and marks its second one", () => {
     const members = ensembleMembers({
       subagents: [
