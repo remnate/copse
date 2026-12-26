@@ -115,7 +115,7 @@ export function resumeTask(task: NavigationTask, visits: readonly string[]) {
 }
 
 export function isSingleChat(task: NavigationTask) {
-  return task.threads.length === 1 && !task.roots[0]?.group;
+  return task.roots.length === 1 && !task.roots[0]?.group;
 }
 
 /** Range and sweep actions must never reach a hidden or read-only child. */
