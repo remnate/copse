@@ -76,10 +76,18 @@ index 2857c743ab..a9f41469c5 100644
  export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
  // Redirects to the App Store or Google Play to match the phone that opens it.
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index c2dc3f3c38..f361d37478 100644
+index c2dc3f3c38..caed944d44 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -1146,9 +1146,16 @@ export default function ChatView(props: ChatViewProps) {
+@@ -399,6 +399,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+ import { resolveScrollToEndClearance } from "./composerFooterLayout";
+ import { ChatHeader } from "./chat/ChatHeader";
++import { TaskTabs } from "./sidebar/TaskTabs";
+ import { useSideChat } from "./chat/useSideChat";
+ import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+ import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+@@ -1146,9 +1147,16 @@ export default function ChatView(props: ChatViewProps) {
      serverProjection?.runs.some((run) => run.status === "queued" && run.queueHeld === true) ===
        true;
    const resumableRunId = isServerThread ? (serverRunState?.resumableRunId ?? null) : null;
@@ -97,7 +105,7 @@ index c2dc3f3c38..f361d37478 100644
    // Workflow threads open with a script; their replacement plan lives on the parent's coordinator row.
    const workflowOpeningParentId =
      serverProjection === null
-@@ -3183,6 +3190,27 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3183,6 +3191,27 @@ export default function ChatView(props: ChatViewProps) {
      );
      return item ? [item] : [];
    });
@@ -125,7 +133,7 @@ index c2dc3f3c38..f361d37478 100644
    const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
      limitRecoveryRun !== null && activeThreadShell !== null
        ? {
-@@ -3207,7 +3235,21 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3207,7 +3236,21 @@ export default function ChatView(props: ChatViewProps) {
              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
            },
          }
@@ -148,7 +156,7 @@ index c2dc3f3c38..f361d37478 100644
      messages,
    );
    const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-@@ -3641,26 +3683,6 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3641,26 +3684,6 @@ export default function ChatView(props: ChatViewProps) {
      setPendingServerThreadStartFromOriginByThreadId,
      scheduleComposerFocus: scheduleComposerFocusStable,
    });
@@ -175,6 +183,16 @@ index c2dc3f3c38..f361d37478 100644
    const { onSend, captureDetachedSend } = useComposerSend({
      environmentId,
      workspaceMissing: missingWorkspace !== null,
+@@ -4262,6 +4285,9 @@ export default function ChatView(props: ChatViewProps) {
+             />
+           </header>
+         )}
++        {!embedded && !poppedOut && isServerThread && activeThreadRef !== null ? (
++          <TaskTabs threadRef={activeThreadRef} />
++        ) : null}
+
+         <div className="relative flex min-h-0 min-w-0 flex-1">
+           <ThreadFindCanvas
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
 index 176267c239..f83062d761 100644
 --- a/apps/web/src/components/CommandPalette.tsx
@@ -351,18 +369,22 @@ index f50ab05194..52e9e81d52 100644
      pinnedOrder,
      activeOrder,
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 51e109708f..dd72d67c49 100644
+index 51e109708f..101f344f13 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -119,6 +119,7 @@ import { readLocalApi } from "../localApi";
+@@ -119,6 +119,11 @@ import { readLocalApi } from "../localApi";
  import { configuredHostedAppUrl } from "../hostedPairing";
  import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
  import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
++import { TaskList, TaskModeToggle } from "./sidebar/TaskList";
++import { TaskJump } from "./sidebar/TaskJump";
++import { currentTask, taskProjects, selectableTaskRows } from "./sidebar/taskNavigation.logic";
++import { useTaskFocus, useTaskMode } from "./sidebar/useTaskNavigation";
 +import { SidebarGroupTabs, useSidebarGroupTabs } from "./sidebar/SidebarGroupTabs";
  import {
    pickableProjectGroups,
    projectDisplayNamesByKey,
-@@ -272,6 +273,12 @@ import {
+@@ -272,6 +277,12 @@ import {
    SidebarThreadGroup,
    useSidebarOutlines,
  } from "./sidebar/SidebarThreadGroup";
@@ -375,7 +397,7 @@ index 51e109708f..dd72d67c49 100644
  import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
  import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
  import { onNavigationBlocked } from "../lib/navigationBlockers";
-@@ -310,6 +317,7 @@ import {
+@@ -310,6 +321,7 @@ import {
  } from "./sidebar/SidebarProjectFolderHeader";
  import {
    SidebarDragBoundary,
@@ -383,7 +405,7 @@ index 51e109708f..dd72d67c49 100644
    SidebarSectionHeader,
    SidebarSectionPlaceholder,
  } from "./sidebar/SidebarListMarkers";
-@@ -373,6 +381,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
+@@ -373,6 +385,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 
  // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
  const MemoSortableThreadRow = memo(SortableThreadRow);
@@ -391,16 +413,25 @@ index 51e109708f..dd72d67c49 100644
 
  // Rows call the strategy only while dragging, so between drags one fixed strategy keeps them still.
  const IDLE_SORTING_STRATEGY = () => null;
-@@ -533,6 +542,8 @@ function routeThreadOnly(
+@@ -419,6 +432,7 @@ const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
+
+ const REVEAL_ROW_CLASS_NAME =
+   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
++const ClosedTaskProjects = Schema.Array(Schema.String);
+ const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
+ const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
+ const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+@@ -533,6 +547,9 @@ function routeThreadOnly(
 
  // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
  function useSidebarThreads(input: {
 +  // Lists one thread group only; search still covers every thread.
 +  readonly groupId: string | null;
++  readonly taskMode: boolean;
    readonly projectScopeKey: string | null;
    readonly scopedProjectKeys: ReadonlySet<string> | null;
    readonly serverConfigs: ReadonlySet<EnvironmentId>;
-@@ -548,6 +559,7 @@ function useSidebarThreads(input: {
+@@ -548,6 +565,7 @@ function useSidebarThreads(input: {
    readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
  }) {
    const {
@@ -408,7 +439,18 @@ index 51e109708f..dd72d67c49 100644
      projectScopeKey,
      scopedProjectKeys,
      serverConfigs,
-@@ -614,7 +626,7 @@ function useSidebarThreads(input: {
+@@ -563,7 +581,9 @@ function useSidebarThreads(input: {
+   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
+   // Folders already separate the work, so boring mode has no Working shelf.
+   const workingShelfEnabled =
+-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
++    useClientSettings((s) => s.sidebarWorkingShelfEnabled) &&
++    folderGroups === null &&
++    !input.taskMode;
+   const inboxReturnsVersion = useSyncExternalStore(
+     inboxReturns.subscribe,
+     inboxReturns.getSnapshot,
+@@ -614,7 +634,7 @@ function useSidebarThreads(input: {
    });
 
    const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
@@ -417,7 +459,7 @@ index 51e109708f..dd72d67c49 100644
    // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
    const olderSettledShelf = useOlderSettledShelf({
      scopes: resolveOlderSettledScopes({
-@@ -635,7 +647,9 @@ function useSidebarThreads(input: {
+@@ -635,7 +655,9 @@ function useSidebarThreads(input: {
      parkedRouteThreadKey: shelfRouteThreadKey,
      settledLimit: settledVisibleCount,
      isListedSettled: olderSettledShelf.isListed,
@@ -428,7 +470,7 @@ index 51e109708f..dd72d67c49 100644
    });
    const olderSettledFailed = useOlderSettledShelfGrowth(
      olderSettledShelf,
-@@ -696,6 +710,11 @@ function useSidebarThreads(input: {
+@@ -696,6 +718,11 @@ function useSidebarThreads(input: {
    }
    return {
      ...partition,
@@ -440,7 +482,7 @@ index 51e109708f..dd72d67c49 100644
      workingShelfEnabled,
      threads,
      searchableThreads:
-@@ -748,6 +767,24 @@ function useSidebarThreads(input: {
+@@ -748,6 +775,24 @@ function useSidebarThreads(input: {
    };
  }
 
@@ -465,7 +507,24 @@ index 51e109708f..dd72d67c49 100644
  function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
    const {
      threads,
-@@ -1350,6 +1387,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1101,7 +1146,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       );
+     },
+   });
+-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
++  const [taskMode, setTaskMode] = useTaskMode();
++  const { focused, setFocused } = useTaskFocus();
++  const [closedProjects, setClosedProjects] = useLocalStorage(
++    "copse:closed-projects",
++    [],
++    ClosedTaskProjects,
++  );
++  const boringSidebarEnabled =
++    useClientSettings((settings) => settings.boringSidebarEnabled) && !taskMode;
+   const manualProjectOrder = useClientSettings(
+     (settings) => settings.sidebarProjectSortOrder === "manual",
+   );
+@@ -1350,6 +1403,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      clearSelection();
      setPersistedProjectScopeKeys(widenedProjectScopeKeys);
    }, [clearSelection, widenedProjectScopeKeys, setPersistedProjectScopeKeys]);
@@ -478,17 +537,106 @@ index 51e109708f..dd72d67c49 100644
    const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
    const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
    if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
-@@ -1513,6 +1556,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1513,6 +1572,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      pinnedKeys,
      activeKeys,
    } = useSidebarThreads({
-+    groupId: groupTab.activeId,
++    groupId: taskMode ? null : groupTab.activeId,
++    taskMode,
      projectScopeKey,
      scopedProjectKeys,
      serverConfigs,
-@@ -1548,6 +1592,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
-       loadedThreads: threads,
+@@ -1532,22 +1593,84 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+   });
+
+-  const setThreadGroups = useSetThreadGroups();
+-  const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
+-    useSidebarOutlines({
+-      sections: [
+-        ["pinned", pinnedThreads],
+-        ["active", projectFolders === null ? activeThreads : []],
+-        ["working", workingShelfExpanded ? visibleWorkingThreads : []],
+-        ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
+-        ["settled", settledShelfExpanded ? renderedSettledThreads : []],
+-      ],
+-      routeKey: routeRowThreadKey,
+-      threadKeys: allOrderedThreadKeys,
+-      settledThreads,
+-      loadedThreads: threads,
++  const taskShells = !taskMode
++    ? []
++    : scopedProjectKeys === null
++      ? threads
++      : threads.filter((t) => scopedProjectKeys.has(t.environmentId + ":" + t.projectId));
++  // Scope the roots. A delegated child on a linked project stays with its visible parent.
++  const taskTree = taskMode ? taskProjects([...pinnedThreads, ...activeThreads], threads) : [];
++  const selectedTask =
++    currentTask(taskTree, routeThreadKey) ?? currentTask(taskTree, routeRowThreadKey);
++  const solo = focused && selectedTask !== null;
++  const taskFolders = solo
++    ? taskTree.flatMap((p) =>
++        p.tasks.includes(selectedTask) ? [{ key: p.key, tasks: [selectedTask] }] : [],
++      )
++    : taskTree;
++  const currentProjectKey = selectedTask
++    ? taskFolders.find((p) => p.tasks.includes(selectedTask))?.key
++    : null;
++  const [closedOn, setClosedOn] = useState<string | null>(null);
++  if (closedOn !== null && closedOn !== routeThreadKey) setClosedOn(null);
++  const closedTaskProjects = new Set(closedProjects);
++  if (currentProjectKey && (closedOn !== routeThreadKey || solo))
++    closedTaskProjects.delete(currentProjectKey);
++  const toggleTaskProject = (key: string) => {
++    clearSelection();
++    const opening = closedTaskProjects.has(key);
++    if (key === currentProjectKey) setClosedOn(opening ? null : routeThreadKey);
++    setClosedProjects((prev) => {
++      const others = prev.filter((k) => k !== key);
++      return opening ? others : [...others, key].slice(-200);
      });
++  };
++  const taskProjectName = (thread: EnvironmentThreadShell) => {
++    const key = `${thread.environmentId}:${thread.projectId}` as const;
++    const project = projectByKey.get(key);
++    if (project?.isScratch) return gt`No project`;
++    const name = projectDisplayNameByKey.get(key) ?? project?.title ?? gt`No project`;
++    return showProjectEnvironments
++      ? [name, environmentLabelById.get(thread.environmentId)].filter(Boolean).join(" · ")
++      : name;
++  };
++  const setThreadGroups = useSetThreadGroups();
++  const {
++    outlines,
++    groupOutlines,
++    groupOutlinesByGroup,
++    toggleGroup,
++    orderedThreadKeys: listKeys,
++  } = useSidebarOutlines({
++    sections: [
++      ["pinned", pinnedThreads],
++      ["active", projectFolders === null ? activeThreads : []],
++      ["working", workingShelfExpanded ? visibleWorkingThreads : []],
++      ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
++      ["settled", settledShelfExpanded ? renderedSettledThreads : []],
++    ],
++    routeKey: routeRowThreadKey,
++    threadKeys: allOrderedThreadKeys,
++    settledThreads,
++    loadedThreads: threads,
++  });
++  const orderedThreadKeys = taskMode
++    ? [
++        ...taskFolders.flatMap((p) =>
++          closedTaskProjects.has(p.key)
++            ? []
++            : p.tasks.flatMap((t) => selectableTaskRows(t, selectedTask).map(threadShellKey)),
++        ),
++        ...(solo
++          ? []
++          : listKeys.filter((key) => settledThreadKeys.has(key) || snoozedThreadKeys.has(key))),
++      ]
++    : listKeys;
    const pinnedByGroup = pinnedThreadsByGroup(threads);
 +  // From every loaded thread, so a group keeps its color whatever the list shows.
 +  const cardColors = groupCardColors(
@@ -497,9 +645,28 @@ index 51e109708f..dd72d67c49 100644
    const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
      threadGroupPinTargets(
        { section: outline.section, groupId: outline.group.id },
-@@ -2566,6 +2614,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -2257,6 +2380,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const sectionByThreadKeyRef = useRef(sectionByThreadKey);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
+   useLayoutEffect(() => {
++    if (taskMode) {
++      const selected = useThreadSelectionStore.getState().selectedThreadKeys;
++      if (selected.size)
++        removeFromSelection([...selected].filter((key) => !orderedThreadKeys.includes(key)));
++    }
+     projectGroupsRef.current = projectGroups;
+     orderedThreadKeysRef.current = orderedThreadKeys;
+     threadByKeyRef.current = threadByKey;
+@@ -2561,12 +2689,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       return [];
+     }
+     const items: SidebarListItem[] = [{ kind: "marker", marker: "pinned-header" }];
+-    const pinnedRows = rowsOf(pinnedThreads, "pinned");
++    const pinnedRows = taskMode ? [] : rowsOf(pinnedThreads, "pinned");
+     items.push(...pinnedRows);
      items.push({ kind: "marker", marker: "pinned-divider" });
-     const activeRows = rowsOf(activeThreads, "active");
+-    const activeRows = rowsOf(activeThreads, "active");
++    const activeRows = taskMode ? [] : rowsOf(activeThreads, "active");
      items.push({ kind: "marker", marker: "active-placeholder" });
 +    // Active lists its groups first, so the threads outside any group are its tail.
 +    const loose =
@@ -508,9 +675,68 @@ index 51e109708f..dd72d67c49 100644
 +        : -1;
 +    if (loose >= 0) activeRows.splice(loose, 0, { kind: "marker", marker: "loose-header" });
      items.push(...activeRows);
++    if (solo) return items;
      if (workingThreads.length > 0) {
        items.push({ kind: "marker", marker: "working-header" });
-@@ -4039,6 +4093,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       items.push(...rowsOf(visibleWorkingThreads, "working"));
+@@ -2625,7 +2760,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       .join("\n") ?? "",
+     draftIds.join("\n"),
+   ].join("\0");
+-  const listMotionAnimate = dragState === null && sidebarListItems.length + draftIds.length > 0;
++  const listMotionAnimate =
++    !taskMode && dragState === null && sidebarListItems.length + draftIds.length > 0;
+   // Cache on both fields so layout-key changes trigger the effect even when animate is unchanged.
+   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
+   const shelfLayoutKey = [
+@@ -3812,6 +3948,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+             }}
+           >
+             <SidebarThreadHeader
++              navigationControls={
++                <>
++                  {taskMode ? (
++                    <TaskJump
++                      threads={taskShells}
++                      projectName={taskProjectName}
++                      onOpen={(t) => {
++                        clearThreadSearch();
++                        void navigateToThread(scopeThreadRef(t.environmentId, t.id));
++                      }}
++                    />
++                  ) : null}
++                  <TaskModeToggle
++                    enabled={taskMode}
++                    onClick={() => {
++                      setFocused(false);
++                      pickGroupTab(null);
++                      setTaskMode(!taskMode);
++                    }}
++                  />
++                </>
++              }
+               hasProjects={projects.length > 0 || excludedIds.length > 0}
+               projectScope={
+                 <SidebarProjectScopeMenu
+@@ -3847,6 +4005,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               searchHighlight={searchHighlight}
+               onClearSearch={clearThreadSearch}
+             />
++            {solo ? (
++              <Button
++                size="xs"
++                variant="ghost-muted"
++                onClick={() => setFocused(false)}
++                className="mt-1 self-start"
++              >
++                <XIcon aria-hidden className="size-3" />
++                {gt`Show all tasks`}
++              </Button>
++            ) : null}
+             {scopedProjectGroups.length > 0 && !showEmptyState ? (
+               <div className="mt-1 flex px-2">
+                 <SharedTooltipTrigger
+@@ -4039,6 +4208,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                      "relative flex flex-col gap-px",
                      sidebarListItems.length > 0 && "flex-1",
                      actionSweep !== null && "**:pointer-events-none",
@@ -518,7 +744,7 @@ index 51e109708f..dd72d67c49 100644
                      // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
                      // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
                      // A group drag projects none.
-@@ -4058,6 +4113,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4058,33 +4228,58 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                        dragState === null || isContextDrag
                          ? undefined
                          : groupOutlines.get(dragState.activeKey);
@@ -546,7 +772,48 @@ index 51e109708f..dd72d67c49 100644
                      const renderThreadRow = (
                        thread: EnvironmentThreadShell,
                        section: SidebarSection,
-@@ -4105,6 +4181,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       // The tree row of the project folder this row sits in.
+                       folderRow?: string,
++                      taskRow?: "task" | "member",
+                     ) => {
+                       const threadKey = scopedThreadKey(
+                         scopeThreadRef(thread.environmentId, thread.id),
+                       );
+                       const isCard =
+                         section === "active" || section === "pinned" || section === "working";
+-                      const outline = outlines.get(threadKey);
+-                      const rowVariant = outline
+-                        ? "outline"
+-                        : folderRow
+-                          ? folderRowsMultiline
+-                            ? "folder-multiline"
+-                            : "folder"
+-                          : isCard
+-                            ? "card"
+-                            : "slim";
++                      const outline = taskRow ? undefined : outlines.get(threadKey);
++                      const rowVariant =
++                        taskRow ??
++                        (outline
++                          ? "outline"
++                          : folderRow
++                            ? folderRowsMultiline
++                              ? "folder-multiline"
++                              : "folder"
++                            : isCard
++                              ? "card"
++                              : "slim");
+                       return (
+                         <MemoSortableThreadRow
+                           key={threadKey}
+                           sortableId={threadKey}
+                           contextDrag={isContextDrag}
+                           sortableDisabled={
++                            taskMode ||
+                             renamingThreadKey === threadKey ||
+                             !draggableThreadKeys.has(threadKey) ||
+                             optimisticDrop !== null
+@@ -4105,6 +4300,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                            groupTint={
                              groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
                            }
@@ -563,7 +830,56 @@ index 51e109708f..dd72d67c49 100644
                            layout={rowLayout}
                            section={section}
                            navigationParent={
-@@ -4215,6 +4301,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4141,7 +4346,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                               : null
+                           }
+                           wokeAt={threadWokeAt(thread, { now: snoozeNow })}
+-                          isActive={routeRowThreadKey === threadKey}
++                          isActive={(taskRow ? routeThreadKey : routeRowThreadKey) === threadKey}
+                           revealRef={routeRowThreadKey === threadKey ? revealActiveRow : undefined}
+                           isRouteThread={routeThreadKey === threadKey}
+                           readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
+@@ -4205,6 +4410,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                         onFileDropDraft={handleFileDrop}
+                       />,
+                     ];
++                    if (taskMode)
++                      items.push(
++                        <TaskList
++                          key="task-list"
++                          projects={taskFolders}
++                          projectByKey={projectByKey}
++                          projectName={taskProjectName}
++                          openKey={routeThreadKey}
++                          current={selectedTask}
++                          collapsed={closedTaskProjects}
++                          toggleProject={toggleTaskProject}
++                          focused={solo}
++                          onNewThread={(t) => {
++                            if (isMobile) setOpenMobile(false);
++                            void handleNewThread(
++                              readNewThreadProjectRef(
++                                scopeProjectRef(t.environmentId, t.projectId),
++                              ),
++                            );
++                          }}
++                          onOpen={(t) =>
++                            void navigateToThread(scopeThreadRef(t.environmentId, t.id))
++                          }
++                          renderRow={(t, child, parent) =>
++                            renderThreadRow(
++                              t,
++                              sectionByThreadKey.get(threadShellKey(t)) ?? "active",
++                              parent,
++                              child ? "member" : "task",
++                            )
++                          }
++                        />,
++                      );
+                     for (const item of sidebarListItems) {
+                       if (item.kind === "group") {
+                         const outline = groupOutlines.get(item.key);
+@@ -4215,6 +4453,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                              key={outline.id}
                              outline={outline}
                              tint={groupTintEnabled ? groupIconColor(outline.group.icon) : undefined}
@@ -576,7 +892,7 @@ index 51e109708f..dd72d67c49 100644
                              canEdit={canOperateThreads(outline.members)}
                              canSettle={canOperateThreads(outline.members, true)}
                              canPin={
-@@ -4376,6 +4468,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4376,6 +4620,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                              />,
                            );
                            break;
@@ -592,14 +908,51 @@ index 51e109708f..dd72d67c49 100644
                          case "active-placeholder":
                            items.push(
                              <SidebarSectionPlaceholder
-@@ -4507,6 +4608,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4465,7 +4718,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                     }
+                     return items;
+                   })()}
+-                  {settledShelfExpanded && hiddenSettledCount > 0 ? (
++                  {!solo && settledShelfExpanded && hiddenSettledCount > 0 ? (
+                     <li className="list-none">
+                       <button
+                         type="button"
+@@ -4507,6 +4760,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
            ) : null}
          </SidebarGroup>
        </SidebarContent>
-+      <SidebarGroupTabs tabs={groupTab.tabs} activeId={groupTab.activeId} onPick={pickGroupTab} />
++      {taskMode ? null : (
++        <SidebarGroupTabs tabs={groupTab.tabs} activeId={groupTab.activeId} onPick={pickGroupTab} />
++      )}
        <SidebarChromeFooter isElectron={isElectron} />
      </SidebarFolderDrop>
    );
+diff --git a/apps/web/src/components/ThreadRouteView.tsx b/apps/web/src/components/ThreadRouteView.tsx
+index 568e13e759..440225e41d 100644
+--- a/apps/web/src/components/ThreadRouteView.tsx
++++ b/apps/web/src/components/ThreadRouteView.tsx
+@@ -13,6 +13,7 @@ import { T, useMessages } from "gt-react";
+ import { useEffect, useState } from "react";
+
+ import ChatView from "./ChatView";
++import { useTaskMode } from "./sidebar/useTaskNavigation";
+ import { PoppedOutThreadState } from "./ThreadPopoutHost";
+ import { WorkspacePageHeader } from "./WorkspacePageHeader";
+ import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+@@ -143,7 +144,12 @@ export function ThreadRouteView({
+     unlistedThreadRef?.environmentId ?? null,
+     unlistedThreadRef?.threadId ?? null,
+   );
+-  useOpenThreadFamily(serverThreadRef, bootstrapComplete && unlistedThreadRef !== null);
++  // The task tabs also need idle subagents omitted from the normal shell snapshot.
++  const [taskMode] = useTaskMode();
++  useOpenThreadFamily(
++    serverThreadRef,
++    bootstrapComplete && (taskMode || unlistedThreadRef !== null),
++  );
+   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
+   const unlistedParentKey =
 diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
 index 5bbb6fe4c3..f14efa4180 100644
 --- a/apps/web/src/components/chat/ChatHeader.tsx
@@ -1162,20 +1515,49 @@ index 9fe3b4e18a..fc71a2a95a 100644
              menuOpen && "opacity-100",
            )}
          >
+diff --git a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+index 71e24284b1..162884f519 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+@@ -23,6 +23,7 @@ import {
+ export interface SidebarThreadHeaderProps {
+   hasProjects: boolean;
+   projectScope: ReactNode;
++  navigationControls?: ReactNode;
+   onNewThread: (event: ReactMouseEvent) => void;
+   newThreadDisabled: boolean;
+   newThreadShortcutLabel: string | null | undefined;
+@@ -42,6 +43,7 @@ export interface SidebarThreadHeaderProps {
+ export function SidebarThreadHeader({
+   hasProjects,
+   projectScope,
++  navigationControls,
+   onNewThread,
+   newThreadDisabled,
+   newThreadShortcutLabel,
+@@ -93,6 +95,7 @@ export function SidebarThreadHeader({
+         ) : null}
+       </div>
+       <div className="flex shrink-0 items-center">
++        {navigationControls}
+         {hasProjects ? projectScope : null}
+         <SidebarHeaderIconButton
+           label={gt`New thread`}
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index c0100efffe..3357c1c53a 100644
+index c0100efffe..2ab80bcca4 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-@@ -172,6 +172,8 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
+@@ -172,6 +172,9 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
  import { visibleClock } from "~/lib/visibleClock";
  import { useThreadHasUnsentDraft } from "../../composerDraftStore";
  import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
++import { TaskStatus } from "./TaskStatus";
 +import { sidebarCardClassName } from "./sidebarCards";
 +import { dropSlotStyle } from "../Sidebar.drag";
 
  // The fields thread rows show. Provider status pushes refresh `checkedAt`,
  // status and auth on every provider; leaving those out keeps each
-@@ -653,7 +655,10 @@ export function SortableThreadRow(
+@@ -653,7 +656,10 @@ export function SortableThreadRow(
      setNodeRef,
      // A drag gives every row a zero offset when it finds its first target. Null keeps the rows
      // that stay in place from rendering again.
@@ -1187,7 +1569,16 @@ index c0100efffe..3357c1c53a 100644
      transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
      isDragging: isDragging && !contextDrag,
    };
-@@ -891,6 +896,12 @@ type SidebarThreadRowProps = {
+@@ -880,7 +886,7 @@ type SidebarThreadRowProps = {
+   // "folder" is a one-line row inside a boring sidebar project folder;
+   // "folder-multiline" adds the card's top and bottom line items under it.
+   // "outline" is a row under a thread group.
+-  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
++  variant: "card" | "slim" | "folder" | "folder-multiline" | "outline" | "task" | "member";
+   /** Outline rows: the last row ends the group's connector line. */
+   lastInGroup?: boolean | undefined;
+   /** The heading of this row's group is being dragged, and the row moves with it. */
+@@ -891,6 +897,12 @@ type SidebarThreadRowProps = {
    activeGroup?: boolean | undefined;
    /** Outline rows: the group's color, drawn behind the row. */
    groupTint?: ProjectIconColor | undefined;
@@ -1200,7 +1591,16 @@ index c0100efffe..3357c1c53a 100644
    layout: SidebarRowLayout;
    navigationParent?: string | undefined;
    /** Read by the list motion, which fades a row that moves into or out of Working. */
-@@ -1872,13 +1883,33 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1405,6 +1417,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
+         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
+         shouldRecede ? "font-normal" : "font-medium",
++        variant === "member" && "text-xs",
++        variant === "task" && props.isActive && "font-semibold",
+         isRegeneratingTitle
+           ? "relative truncate text-muted-foreground"
+           : variant !== "slim"
+@@ -1872,17 +1886,39 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // A growing title is hinted at one line: a card that has not painted yet can be one line short.
    // Summed in px at the 16px default, then set in rem so the card grows with the interface font
    // size like its contents do.
@@ -1236,7 +1636,14 @@ index c0100efffe..3357c1c53a 100644
 
    if (variant !== "card") {
      const outline = variant === "outline";
-@@ -1897,8 +1928,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+-    const multiline = variant === "folder-multiline" || outline;
++    const task = variant === "task";
++    const inTask = task || variant === "member";
++    const multiline = variant === "folder-multiline" || outline || task;
+     const inFolder = variant === "folder" || multiline;
+     // content-visibility clips a box's contents to that box, and an outline row's connector crosses
+     // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
+@@ -1897,8 +1933,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
            ? "[contain-intrinsic-size:auto_--spacing(6)]"
            : "[contain-intrinsic-size:auto_--spacing(9)]",
      );
@@ -1247,7 +1654,11 @@ index c0100efffe..3357c1c53a 100644
      const controlsTakeRoom = outline && "group-any-hover/sidebar-row:static";
      // The label only steps aside for a control that takes its place.
      const hoverControlRenders =
-@@ -1911,15 +1942,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1908,18 +1944,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     return (
+       <li
+         data-thread-item={threadKey}
++        data-copse-task={task ? "" : undefined}
          data-sidebar-section={props.section}
          {...sortableRootProps}
          {...(fileDropHandlers ?? {})}
@@ -1269,7 +1680,7 @@ index c0100efffe..3357c1c53a 100644
              cn(
                "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
                props.lastInGroup && "before:rounded-b-md",
-@@ -1927,7 +1961,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1927,7 +1967,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ),
          )}
        >
@@ -1278,16 +1689,68 @@ index c0100efffe..3357c1c53a 100644
            // One opacity group: the rail and the branch share pixels where they meet, and two
            // translucent lines add up there. It ends at the row surface.
            <span
-@@ -1972,7 +2006,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1954,6 +1994,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+               role="button"
+               tabIndex={0}
+               data-sidebar-row={threadKey}
++              data-task-open={task ? "" : undefined}
+               data-sidebar-parent={props.navigationParent}
+               aria-label={accessibility.label}
+               aria-current={accessibility.current}
+@@ -1972,7 +2013,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    ? "flex flex-col justify-center px-2.5 py-1.5"
                    : "flex h-9 items-center gap-2.5 px-2.5",
                  // Lines titles up with the folder name, past its chevron and icon.
 -                outline ? "ps-3" : inFolder && "ps-9",
-+                card ? "rounded-lg py-1" : outline ? "ps-3" : inFolder && "ps-9",
++                card ? "rounded-lg py-1" : outline ? "ps-3" : !inTask && inFolder && "ps-9",
++                task && "rounded-lg border border-transparent px-2 py-1.5",
++                task &&
++                  props.isActive &&
++                  "border-sidebar-foreground/20 bg-sidebar-foreground/[0.055]",
++                variant === "member" && "h-8 gap-2 px-2",
                )}
                onClick={handleClick}
                onPointerEnter={intentPrefetch.onPointerEnter}
-@@ -2069,7 +2103,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1985,8 +2031,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+           }
+         >
+           {/* `contents` keeps one-line rows a single flex row. */}
+-          <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
+-            {inFolder || !shows("projectIcon") ? null : (
++          <div
++            className={
++              task
++                ? "flex h-6 min-w-0 items-center gap-2"
++                : multiline
++                  ? "flex h-6 min-w-0 items-center gap-2.5"
++                  : "contents"
++            }
++          >
++            {inTask ? (
++              <TaskStatus threads={[thread]} />
++            ) : inFolder || !shows("projectIcon") ? null : (
+               <span
+                 className={cn(
+                   "flex shrink-0 items-center transition-opacity",
+@@ -2006,7 +2062,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+             {outline && shows("projectIcon") ? projectFavicon : null}
+             {draftIndicator}
+             {title}
+-            {outline ? (
++            {inTask ? null : outline ? (
+               // The title keeps most of the line: a long machine name truncates first.
+               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
+                 {titleLineItems}
+@@ -2057,7 +2113,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                       <AlarmClockIcon aria-hidden className="size-3" />
+                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
+                     </span>
+-                  ) : (inFolder || isWokeStatus) && topStatus ? (
++                  ) : !inTask && (inFolder || isWokeStatus) && topStatus ? (
+                     // Folder rows have no status line, so the status takes the time slot.
+                     // Outline rows keep the room for the title and show the icon alone.
+                     <span
+@@ -2069,7 +2125,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                        <TopStatusIcon icon={topStatus.icon} />
                        {outline ? null : topStatus.label}
                      </span>
@@ -1296,7 +1759,25 @@ index c0100efffe..3357c1c53a 100644
                      <span className="text-xs">
                        <RelativeTimeLabel
                          timestamp={
-@@ -2180,11 +2214,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2165,7 +2221,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+             )}
+             {props.sweepAction !== null ? dragDestination : null}
+           </div>
+-          {multiline ? metaLine : null}
++          {task && thread.branch ? (
++            <span className="flex min-w-0 items-center gap-1 ps-5.5 text-2xs text-sidebar-muted-foreground">
++              <GitBranchIcon aria-hidden className="size-3 shrink-0" />
++              <span dir="ltr" className="truncate">
++                {thread.branch}
++              </span>
++            </span>
++          ) : multiline && !inTask ? (
++            metaLine
++          ) : null}
+         </ThreadHoverCardTrigger>
+       </li>
+     );
+@@ -2180,11 +2245,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
        // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
        // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
        className={cn(
@@ -1316,7 +1797,7 @@ index c0100efffe..3357c1c53a 100644
      >
        <ThreadHoverCardTrigger
          card={detailsTooltip}
-@@ -2200,7 +2239,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2200,7 +2270,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-current={accessibility.current}
              data-testid="sidebar-row-card"
              aria-busy={isRegeneratingTitle || undefined}
@@ -1326,7 +1807,7 @@ index c0100efffe..3357c1c53a 100644
              onClick={handleClick}
              onPointerEnter={intentPrefetch.onPointerEnter}
              onPointerLeave={intentPrefetch.onPointerLeave}
-@@ -2215,7 +2255,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2215,7 +2286,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              unstyled contents would overflow a fixed height onto the next card. */}
          <div
            className={cn(
@@ -1390,10 +1871,10 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index ead24dd3e0..37f3adc28a 100644
+index ead24dd3e0..cde757b6b6 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -13883,5 +13883,61 @@
+@@ -13883,5 +13883,73 @@
    "bb1270b2126e33f3": ["В средах: ", ["count"]],
    "7411bdeb7cecff5d": ["Выйти на всех остальных клиентах в ", ["environment"], "?"],
    "a3ba97233cdeb61c": ["Выйти на всех остальных клиентах в средах (", ["count"], ")?"],
@@ -1454,7 +1935,19 @@ index ead24dd3e0..37f3adc28a 100644
 +  "5484a832087a5520": "По ценам API. С подпиской ты это не платишь: так видно, сколько уходит из твоих лимитов.",
 +  "85cae4ca6ab7156d": ["Осталось всего ", { "i": 1, "v": "v" }, "% лимита. Команда может не успеть."],
 +  "caa5fd49931e40e9": ["Сброс ", { "i": 1, "v": "v" }, "."],
-+  "8aa242149b4c4371": "Отдельные чаты"
++  "8aa242149b4c4371": "Отдельные чаты",
++  "23bf6e2745a29593": "Показать все задачи",
++  "f4218c3c4df19ae1": "Быстрый переход",
++  "0c52fcd176b7f6e6": "Поиск по чатам, проектам, группам и веткам",
++  "649ae3dfb5b52d29": "Чаты не найдены",
++  "18c60ff2ee8f5acf": "Вернуть обычный список",
++  "fe017c5c367325b9": "Группировать чаты по задачам",
++  "c4955b010c0c6a0a": "Нет связи",
++  "3ef5cdf1efd3319f": ["Открыть «", ["title"], "» в боковой панели"],
++  "bd0477590365be88": "Показать только эту задачу",
++  "b127ec892326e487": "Чаты задачи",
++  "744120d6c35abb5d": "Все задачи",
++  "5ac29aa29ef0c494": "Фокус"
  }
 diff --git a/apps/web/src/index.css b/apps/web/src/index.css
 index 318598b516..d078905106 100644

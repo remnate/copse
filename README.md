@@ -9,9 +9,16 @@ A map of your running coding agents: which chats are working, which subagents th
 - **Running** shows the agents at work now. **Recent** adds finished ones, up to 30 chats.
 - Open it from the sidebar or the command palette. The interface is in English and Russian.
 
-It also adds tabs for thread groups under the chat list, so you can look at one group at a time, and a button that shows each chat on a single line.
-
 The screenshot shows replayed demo agents.
+
+## Find a chat
+
+The desktop app starts in task view. Expand a project and pick a task to return to the chat you last opened there. A task brings together chats in the same group or isolated worktree within a project and their subagents. Unrelated chats on the same branch stay separate.
+
+- Click the clock beside Search or press **Alt+J** outside a text field to switch chats. Questions come first. Search by title, project, group or branch.
+- Open a tab below the chat header, or use the split button on a second tab to read both chats together.
+- Choose **Focus** to keep only the current task in view. **All tasks** restores the list.
+- Use the list button beside Search to switch back to the classic sidebar with drag-and-drop, group management and compact rows. The choice stays on this device.
 
 ## Ensemble
 
