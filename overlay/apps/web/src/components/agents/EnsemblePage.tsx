@@ -15,14 +15,14 @@ import {
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
 import { resolveSubagentStopTarget } from "@t3tools/client-runtime/state/thread-subagents";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { plural, part, T, useGT, Var } from "gt-react";
+import { formatUsd } from "@t3tools/shared/usageFormat";
+import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
+import { useAtomValue } from "@effect/atom-react";
+import { plural, part, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   CodeXmlIcon,
@@ -34,11 +34,14 @@ import {
 import { useState, type CSSProperties, type ReactNode } from "react";
 
 import { isElectron } from "~/env";
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn, newMessageId } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useQuietThreadShell } from "~/state/entities";
+import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -52,6 +55,7 @@ import { Button } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -73,6 +77,9 @@ import {
 } from "./ensemble.logic";
 import { EnsembleQuestion } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
+import { lowUsageLimit } from "./lowUsageLimit";
+import { turnsCostUsd, type ModelRates } from "./spend.logic";
+import { useModelRates } from "./useModelRates";
 
 const TEAM_COLUMNS = 3;
 
@@ -197,14 +204,36 @@ function Wires({ columns, join = false }: { readonly columns: number; readonly j
   );
 }
 
+/** A cost at API prices; nothing while it is not known. */
+function Cost({ usd, dot = false }: { readonly usd: number | null; readonly dot?: boolean }) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  if (usd === null) return null;
+  return (
+    <>
+      {dot ? <span aria-hidden>·</span> : null}
+      <Tooltip>
+        <TooltipTrigger render={<span tabIndex={0} className="cursor-default" />}>
+          ≈ {formatUsd(usd, locale)}
+        </TooltipTrigger>
+        <TooltipPopup className="max-w-60">
+          {gt`At API prices. On a subscription you don't pay this: it shows how much of your limits it takes.`}
+        </TooltipPopup>
+      </Tooltip>
+    </>
+  );
+}
+
 function MemberCard({
   member,
   snapshot,
   environmentId,
+  rates,
 }: {
   readonly member: EnsembleMember;
   readonly snapshot: EnsembleSnapshot;
   readonly environmentId: EnvironmentId;
+  readonly rates: ReadonlyMap<string, ModelRates>;
 }) {
   const gt = useGT();
   const shell = snapshot.shells.get(member.key);
@@ -266,6 +295,7 @@ function MemberCard({
           ) : null}
           {files > 0 ? <span aria-hidden>·</span> : null}
           <AgentElapsed compact agent={memberTiming(member)} />
+          <Cost usd={chat === undefined ? null : turnsCostUsd(chat.providerTurns, rates)} dot />
         </span>
       }
     />
@@ -341,6 +371,42 @@ function BoardMessage({
         {message.text}
       </p>
     </li>
+  );
+}
+
+/** Says before the start that the account may run out while the team works. */
+function LowLimitNotice({
+  environmentId,
+  shell,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly shell: EnvironmentThreadShell;
+}) {
+  const m = useMessages();
+  const now = Date.parse(`${useNowMinute()}:00Z`);
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const { instanceId, model } = shell.modelSelection;
+  const low = lowUsageLimit(
+    providers?.find((provider) => provider.instanceId === instanceId),
+    model,
+    now,
+  );
+  if (low === null) return null;
+  const reset = formatResetsIn(low.window, now, m, "in");
+  return (
+    <p className="m-0 rounded-lg bg-warning-surface px-3 py-2 text-sm text-warning-foreground">
+      <T>
+        Only <Var>{low.left}</Var>% of a usage limit is left. A team may not finish.
+      </T>
+      {reset === null ? null : (
+        <>
+          {" "}
+          <T>
+            Resets <Var>{reset}</Var>.
+          </T>
+        </>
+      )}
+    </p>
   );
 }
 
@@ -540,6 +606,11 @@ function Ensemble({
   const board = ensembleBoard({ leadThreadId: leadRef.threadId, lead, members, chats });
   const lastReport = board.find(({ from, to }) => from === "lead" && to === "you")?.text;
   const timing = ensembleTiming(lead, working);
+  const rates = useModelRates(environmentId);
+  const leadCost = turnsCostUsd(lead.providerTurns, rates);
+  const costs = [leadCost, ...[...chats.values()].map((c) => turnsCostUsd(c.providerTurns, rates))];
+  const known = costs.filter((usd) => usd !== null);
+  const totalCost = known.length === 0 ? null : known.reduce((sum, usd) => sum + usd, 0);
   const showsChecker = checkers.length > 0 || isEnsembleChat(lead);
   const teamSize = workers.length + planned.length;
   const columns = Math.min(Math.max(teamSize, 1), TEAM_COLUMNS);
@@ -628,6 +699,7 @@ function Ensemble({
       <EnsembleHeader title={shell.title}>
         <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
           {timing === null ? null : <AgentElapsed compact agent={timing} />}
+          <Cost usd={totalCost} />
           {runningCount > 0 ? (
             <span>
               <T>
@@ -660,10 +732,14 @@ function Ensemble({
                       ? lastReport
                       : (latestWords(lead) ?? (working ? null : lastReport))
                 }
+                meta={members.length === 0 ? null : <Cost usd={leadCost} />}
                 className="mx-auto w-full max-w-md"
               >
                 {planning && requests.length > 0 ? (
-                  <div className="mt-3">{questions(true)}</div>
+                  <div className="mt-3 flex flex-col gap-3">
+                    <LowLimitNotice environmentId={environmentId} shell={shell} />
+                    {questions(true)}
+                  </div>
                 ) : null}
                 {finished ? (
                   <div className="mt-3 flex flex-wrap gap-2">
@@ -689,6 +765,7 @@ function Ensemble({
                         member={member}
                         snapshot={snapshot}
                         environmentId={environmentId}
+                        rates={rates}
                       />
                     ))}
                     {planned.map((plannedPart) => (
@@ -716,6 +793,7 @@ function Ensemble({
                         member={member}
                         snapshot={snapshot}
                         environmentId={environmentId}
+                        rates={rates}
                       />
                     ))}
                     {checkers.length === 0 ? (
