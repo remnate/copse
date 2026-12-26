@@ -20,6 +20,12 @@ The desktop app starts in task view. Expand a project and pick a task to return 
 - Choose **Focus** to keep only the current task in view. **All tasks** restores the list.
 - Use the list button beside Search to switch back to the classic sidebar with drag-and-drop, group management and compact rows. The choice stays on this device.
 
+## Connection notices
+
+A notice above the composer shows when your device goes offline or the current agent reports a retry. A provider can lose its connection while the desktop app still reaches its local server.
+
+If T3 has not acknowledged a message after five seconds, Copse shows a delivery warning. If the agent has not read a follow-up to a running task after fifteen seconds, Copse shows that separately. Neither warning resends anything. A silent provider outage may be undetectable until the browser or agent reports a problem.
+
 ## Ensemble
 
 One agent leads, two or three do the work, and one checks the result at the end. The page shows who does what, who wrote what to whom, and how far they are.

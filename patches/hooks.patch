@@ -76,7 +76,7 @@ index 2857c743ab..a9f41469c5 100644
  export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
  // Redirects to the App Store or Google Play to match the phone that opens it.
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index c2dc3f3c38..caed944d44 100644
+index c2dc3f3c38..307390af8c 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -399,6 +399,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -87,7 +87,15 @@ index c2dc3f3c38..caed944d44 100644
  import { useSideChat } from "./chat/useSideChat";
  import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
  import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
-@@ -1146,9 +1147,16 @@ export default function ChatView(props: ChatViewProps) {
+@@ -498,6 +499,7 @@ import {
+ } from "./chat/useSystemComposerBanners";
+ import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransition";
+ import { useLocalDispatchState } from "./chat/useLocalDispatchState";
++import { useChatConnectionNotice } from "./chat/chatConnection";
+ import { draftFanoutSelectionsAtom, draftSendState } from "./chat/chatViewSend";
+ import {
+   isCompactCommandMessage,
+@@ -1146,9 +1148,16 @@ export default function ChatView(props: ChatViewProps) {
      serverProjection?.runs.some((run) => run.status === "queued" && run.queueHeld === true) ===
        true;
    const resumableRunId = isServerThread ? (serverRunState?.resumableRunId ?? null) : null;
@@ -105,7 +113,39 @@ index c2dc3f3c38..caed944d44 100644
    // Workflow threads open with a script; their replacement plan lives on the parent's coordinator row.
    const workflowOpeningParentId =
      serverProjection === null
-@@ -3183,6 +3191,27 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1653,7 +1662,7 @@ export default function ChatView(props: ChatViewProps) {
+         return environment ? [environment] : [];
+       })
+     : EMPTY_AUTO_UPDATE_ENVIRONMENTS;
+-  const systemComposerBannerItems = useSystemComposerBanners({
++  const environmentBannerItems = useSystemComposerBanners({
+     activeEnvironment,
+     activeEnvironmentUnavailable,
+     activeEnvironmentUnavailableState,
+@@ -1793,6 +1802,22 @@ export default function ChatView(props: ChatViewProps) {
+   const latestServerUserItem = serverConversationRows.findLast(
+     (row) => row.item.type === "user_message",
+   )?.item;
++  const network = useChatConnectionNotice({
++    phase: activeEnvironment?.connection.phase,
++    retry: serverRunState?.providerRetry ?? null,
++    pendingMessageId: optimisticUserMessages[0]?.id,
++    unreadSteerId:
++      latestServerUserItem?.type === "user_message" &&
++      latestServerUserItem.status === "pending" &&
++      latestServerUserItem.runId === activeRuntime?.activeRunId &&
++      (latestServerUserItem.inputIntent === "steer" ||
++        latestServerUserItem.inputIntent === "promoted_queued_to_steer")
++        ? latestServerUserItem.id
++        : undefined,
++  });
++  const systemComposerBannerItems = network.banner
++    ? [network.banner, ...environmentBannerItems]
++    : environmentBannerItems;
+   const compactRequestIsActive =
+     (isSendBusy &&
+       optimisticCompactionMessage !== undefined &&
+@@ -3183,6 +3208,27 @@ export default function ChatView(props: ChatViewProps) {
      );
      return item ? [item] : [];
    });
@@ -133,7 +173,7 @@ index c2dc3f3c38..caed944d44 100644
    const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
      limitRecoveryRun !== null && activeThreadShell !== null
        ? {
-@@ -3207,7 +3236,21 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3207,7 +3253,21 @@ export default function ChatView(props: ChatViewProps) {
              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
            },
          }
@@ -156,7 +196,7 @@ index c2dc3f3c38..caed944d44 100644
      messages,
    );
    const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-@@ -3641,26 +3684,6 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3641,26 +3701,6 @@ export default function ChatView(props: ChatViewProps) {
      setPendingServerThreadStartFromOriginByThreadId,
      scheduleComposerFocus: scheduleComposerFocusStable,
    });
@@ -183,7 +223,7 @@ index c2dc3f3c38..caed944d44 100644
    const { onSend, captureDetachedSend } = useComposerSend({
      environmentId,
      workspaceMissing: missingWorkspace !== null,
-@@ -4262,6 +4285,9 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4262,6 +4302,9 @@ export default function ChatView(props: ChatViewProps) {
              />
            </header>
          )}
@@ -193,6 +233,19 @@ index c2dc3f3c38..caed944d44 100644
 
          <div className="relative flex min-h-0 min-w-0 flex-1">
            <ThreadFindCanvas
+@@ -4356,9 +4399,10 @@ export default function ChatView(props: ChatViewProps) {
+                   }
+                   activeTurnStartedAt={activeWorkStartedAt}
+                   providerStartingLabel={
+-                    providerStartingRun?.providerStartingLabelMsg
++                    network.activity ??
++                    (providerStartingRun?.providerStartingLabelMsg
+                       ? messages(providerStartingRun.providerStartingLabelMsg)
+-                      : null
++                      : null)
+                   }
+                   providerStarting={
+                     providerStartingRun?.providerStartingLabelMsg
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
 index 176267c239..f83062d761 100644
 --- a/apps/web/src/components/CommandPalette.tsx
@@ -1103,7 +1156,7 @@ index 726407493f..83a5c1c198 100644
    const gt = useGT();
    const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
 diff --git a/apps/web/src/components/chat/threadSelections.ts b/apps/web/src/components/chat/threadSelections.ts
-index 4efd986c15..df7fc4148e 100644
+index 4efd986c15..0df42ed29a 100644
 --- a/apps/web/src/components/chat/threadSelections.ts
 +++ b/apps/web/src/components/chat/threadSelections.ts
 @@ -5,6 +5,7 @@ import type {
@@ -1114,13 +1167,22 @@ index 4efd986c15..df7fc4148e 100644
    deriveProviderSubagentStatus,
    deriveResumableRunId,
    deriveRunlessWorkStartedAt,
-@@ -28,13 +29,16 @@ type Rows = ReadonlyArray<ThreadStructureVisibleTurnItem>;
+@@ -18,6 +19,7 @@ import { stopRequestedRunIds } from "@t3tools/client-runtime/state/thread-workfl
+ import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
+ import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
+ import { hasThreadStartCheckpoint } from "../ChatView.logic";
++import { runningProviderRetry } from "./chatConnection";
+
+ // ChatView reads these through useThreadStructureValue and useQuietThreadVisibleTurnItemsValue,
+ // which hold each result while it is equal. A tool call's start and finish replace rows and
+@@ -28,13 +30,17 @@ type Rows = ReadonlyArray<ThreadStructureVisibleTurnItem>;
  function deriveRunState(structure: ThreadStructure | null, providers: ProviderDrivers | undefined) {
    if (structure === null) return null;
    const runtime = deriveThreadStructureRuntime(structure);
 +  const resumableRunId = deriveResumableRunId(structure, runtime);
    return {
      latestRun: deriveLatestThreadRun(structure),
++    providerRetry: runningProviderRetry(structure, runtime?.activeRunId ?? null),
      activityRun: deriveThreadActivityRun(structure, providers),
      runtime,
      runlessWorkStartedAt: deriveRunlessWorkStartedAt(structure),
@@ -1871,10 +1933,10 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index ead24dd3e0..cde757b6b6 100644
+index ead24dd3e0..68002458f0 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -13883,5 +13883,73 @@
+@@ -13883,5 +13883,79 @@
    "bb1270b2126e33f3": ["В средах: ", ["count"]],
    "7411bdeb7cecff5d": ["Выйти на всех остальных клиентах в ", ["environment"], "?"],
    "a3ba97233cdeb61c": ["Выйти на всех остальных клиентах в средах (", ["count"], ")?"],
@@ -1947,7 +2009,13 @@ index ead24dd3e0..cde757b6b6 100644
 +  "bd0477590365be88": "Показать только эту задачу",
 +  "b127ec892326e487": "Чаты задачи",
 +  "744120d6c35abb5d": "Все задачи",
-+  "5ac29aa29ef0c494": "Фокус"
++  "5ac29aa29ef0c494": "Фокус",
++  "47c5c0a8604d3c43": "Ждём подтверждения доставки. Пока не отправляйте сообщение повторно.",
++  "070681b5e966cc7e": "Агент ещё не прочитал ваше уточнение.",
++  "0bfac1ec9ac653b5": ["Переподключение к провайдеру (", ["progress"], ")"],
++  "3a44d1d5550951dd": "Доставка сообщения не подтверждена",
++  "bf454f4f2e09c66b": "Агент ещё не прочитал уточнение",
++  "fe32d5fce7535ee8": "Облачные агенты могут не отвечать, пока не восстановится связь."
  }
 diff --git a/apps/web/src/index.css b/apps/web/src/index.css
 index 318598b516..d078905106 100644
