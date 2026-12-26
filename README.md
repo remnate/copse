@@ -23,7 +23,27 @@ One agent leads, two or three do the work, and one checks the result at the end.
 - Answer its questions, write to it, or stop everyone from the same page.
 - Open the page from the button in the chat's header, or from the lead's card on the map.
 
-The page follows any chat whose agent handed work to others. The roles come from a Claude Code skill in this repository:
+The page follows chats that delegate work through T3 Code. Install the skill for your lead's provider. Both versions can coexist.
+
+### Codex lead
+
+From the Copse repository, install the [Codex skill](skills/codex/ensemble/SKILL.md) in your user skills directory.
+
+```sh
+mkdir -p ~/.agents/skills
+cp -R skills/codex/ensemble ~/.agents/skills/
+```
+
+Open your project in T3 Code and start a Codex chat with **GPT-6.3 Astra** and **Ultra** selected. The current chat leads the team. The skill checks the selection before delegating. Both Codex and Claude Code must be available to the project.
+
+| Role | Model | Effort |
+| --- | --- | --- |
+| Lead, researcher and independent checker | GPT-6.3 Astra | Ultra |
+| Implementer | Claude Opus 5.6 | XHigh |
+
+For example, send `$ensemble Review the frontend and backend without editing files`. Reviewers work in the same checkout and report findings. For implementation tasks the lead can assign separate worktrees. The team starts after you approve the plan.
+
+### Claude Code lead
 
 ```sh
 mkdir -p ~/.claude/skills
@@ -54,7 +74,7 @@ To turn off T3 Code's usage analytics, start the app with `T3CODE_TELEMETRY_ENAB
 |---|---|
 | [`overlay/`](overlay) | New and replaced files: the map, the ensemble page, the group tabs, their tests, the Copse mark and icons |
 | [`patches/hooks.patch`](patches/hooks.patch) | Changes to the web interface and the shared client code that handles resuming chats |
-| [`skills/ensemble/`](skills/ensemble) | Instructions for the lead, the workers and the checker |
+| [`skills/ensemble/`](skills/ensemble) and [`skills/codex/ensemble/`](skills/codex/ensemble) | Claude Code and Codex versions of the team instructions |
 | `build.sh` | Fetches T3 Code, applies the overlay and patch, tests thread execution, agents and the sidebar, then builds the interface |
 | `export.sh` | Rewrites `overlay/` and `patches/` from committed changes in `apps/web` and `packages/client-runtime` |
 
@@ -62,7 +82,7 @@ There is no copy of T3 Code in this repository, so a new release only needs a ne
 
 ## Status
 
-Built and tested on Linux with T3 Code 0.1.18. The ensemble was tried on small web pages with Claude Sonnet 5.6. Larger tasks, other models and agents that ask for permission are untested, and so is macOS.
+Built and tested on Linux with T3 Code 0.1.18. The Claude Code ensemble was tried on small web pages with Claude Sonnet 5.6. The Codex skill has discovery and board checks. A full mixed-provider run, larger tasks, agents that ask for permission and macOS remain untested.
 
 ## License
 
