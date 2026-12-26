@@ -24,7 +24,9 @@ The desktop app starts in task view. Expand a project and pick a task to return 
 
 A notice above the composer shows when your device goes offline or the current agent reports a retry. A provider can lose its connection while the desktop app still reaches its local server.
 
-If T3 has not acknowledged a message after five seconds, Copse shows a delivery warning. If the agent has not read a follow-up to a running task after fifteen seconds, Copse shows that separately. Neither warning resends anything. A silent provider outage may be undetectable until the browser or agent reports a problem.
+If your device is back online while T3 is still reconnecting, pressing Enter in an existing idle chat can hold one plain-text message for up to 15 seconds. The notice lets you cancel. Editing the draft, switching chats or going offline again also cancels the wait. If the wait expires, review the draft and send it yourself. Attachments, commands and messages to an active agent are excluded.
+
+Copse releases the send button when the server records the exact message, even if the reply to the send request was lost. Server acceptance does not guarantee the agent read it. If a follow-up remains unconfirmed or a running agent stays silent after reconnection, you can stop the turn from the warning. Stopping may cancel pending instructions. Check the chat before sending them again. Copse never stops a turn or replays an acknowledged message on its own.
 
 ## Ensemble
 

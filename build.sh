@@ -21,7 +21,7 @@ npx -y "$(node -p 'require("./package.json").packageManager.split("+")[0]')" ins
 cd packages/client-runtime
 ../../node_modules/.bin/vp test run src/state/threadExecution.test.ts
 cd ../../apps/web
-../../node_modules/.bin/vp test run --project unit src/components/agents src/components/sidebar
+../../node_modules/.bin/vp test run --project unit src/components/agents src/components/sidebar src/state/threads.test.ts
 ../../node_modules/.bin/vp build
 rm -rf "$root/dist"
 cp -R dist "$root/dist"
