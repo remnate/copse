@@ -1,6 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { useGT } from "gt-react";
 import { Rows2Icon, Rows3Icon } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -13,10 +13,13 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { activeGroupTab, groupTabs, type GroupTabChoice } from "./groupTabs.logic";
 import { isDefaultSidebarRowLayout, resolveSidebarRowLayout } from "./sidebarRowLayout";
 
-/** One line per thread: its title and its status or age. */
+/**
+ * One line per thread: its title and its status or age. They sit on the top line, which a card
+ * draws even when it is empty: on the middle line they would leave a gap above every title.
+ */
 const COMPACT_ROW_LAYOUT = {
-  top: [],
-  middle: ["title", "spacer", "time"],
+  top: ["title", "spacer", "time"],
+  middle: [],
   bottom: [],
   hidden: [
     "agents",

@@ -36,7 +36,7 @@ Then write `$ensemble` and the task in a new chat. It only starts when you ask f
 
 Copse replaces only the web interface of the T3 Code desktop app. The app, its server and your data stay as they are.
 
-You need Linux or macOS, Git, Node 26.14 and about 4 GB of disk space. Install the T3 Code desktop version written in [`UPSTREAM_VERSION`](UPSTREAM_VERSION), then:
+You need Linux or macOS, Git, Node 26.15.1 and about 4 GB of disk space. Install the T3 Code desktop version listed in [`UPSTREAM_VERSION`](UPSTREAM_VERSION), then run these commands.
 
 ```sh
 git clone https://github.com/remnate/copse.git
@@ -53,16 +53,16 @@ To turn off T3 Code's usage analytics, start the app with `T3CODE_TELEMETRY_ENAB
 | Path | Content |
 |---|---|
 | [`overlay/`](overlay) | New and replaced files: the map, the ensemble page, the group tabs, their tests, the Copse mark and icons |
-| [`patches/hooks.patch`](patches/hooks.patch) | Small edits to existing files: the menu entries, the route, the name, Russian strings |
+| [`patches/hooks.patch`](patches/hooks.patch) | Changes to the web interface and the shared client code that handles resuming chats |
 | [`skills/ensemble/`](skills/ensemble) | Instructions for the lead, the workers and the checker |
-| `build.sh` | Fetches the T3 Code release, applies both, runs the map's and the sidebar's tests and builds |
-| `export.sh` | Rewrites `overlay/` and `patches/` from a working checkout |
+| `build.sh` | Fetches T3 Code, applies the overlay and patch, tests thread execution, agents and the sidebar, then builds the interface |
+| `export.sh` | Rewrites `overlay/` and `patches/` from committed changes in `apps/web` and `packages/client-runtime` |
 
 There is no copy of T3 Code in this repository, so a new release only needs a new `UPSTREAM_VERSION` and, if upstream changed the same lines, a refreshed patch.
 
 ## Status
 
-Built and tested on Linux with T3 Code 0.1.17. The ensemble was tried on small web pages with Claude Sonnet 5.6. Larger tasks, other models and agents that ask for permission are untested, and so is macOS.
+Built and tested on Linux with T3 Code 0.1.18. The ensemble was tried on small web pages with Claude Sonnet 5.6. Larger tasks, other models and agents that ask for permission are untested, and so is macOS.
 
 ## License
 

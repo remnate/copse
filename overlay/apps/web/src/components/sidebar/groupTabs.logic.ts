@@ -1,5 +1,5 @@
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 
 interface TabThread {
   readonly archivedAt: string | null;

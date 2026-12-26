@@ -1,5 +1,5 @@
 diff --git a/apps/web/index.html b/apps/web/index.html
-index 2326e0f1f3..e274af8623 100644
+index 1a4a0e5f78..8beb208a18 100644
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
 @@ -729,19 +729,17 @@
@@ -42,18 +42,18 @@ index 26d1c2e0d3..5c7129e061 100644
    "scope": "/",
    "display": "standalone",
 diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
-index bf5b76f0dd..284798aa4c 100644
+index 2857c743ab..a9f41469c5 100644
 --- a/apps/web/src/branding.ts
 +++ b/apps/web/src/branding.ts
 @@ -1,9 +1,5 @@
- import type { DesktopAppBranding } from "@t3tools/contracts";
+ import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 -import {
 -  formatAppDisplayName,
 -  resolveHostedAppChannelLabel,
 -  resolveWebAppStageLabel,
 -} from "./branding.logic";
 +import { resolveHostedAppChannelLabel, resolveWebAppStageLabel } from "./branding.logic";
- 
+
  function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
    if (typeof window === "undefined") {
 @@ -19,16 +15,14 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
@@ -75,8 +75,108 @@ index bf5b76f0dd..284798aa4c 100644
  export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
  export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
  // Redirects to the App Store or Google Play to match the phone that opens it.
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index c2dc3f3c38..f361d37478 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -1146,9 +1146,16 @@ export default function ChatView(props: ChatViewProps) {
+     serverProjection?.runs.some((run) => run.status === "queued" && run.queueHeld === true) ===
+       true;
+   const resumableRunId = isServerThread ? (serverRunState?.resumableRunId ?? null) : null;
++  const limitStopBehindNotices = isServerThread
++    ? (serverRunState?.limitStopBehindNotices ?? null)
++    : null;
+   const canResume =
+     serverProjection !== null &&
+-    canResumeThread(serverProjection, resumableRunId, hasHeldQueuedRuns);
++    canResumeThread(
++      serverProjection,
++      resumableRunId ?? limitStopBehindNotices?.runId ?? null,
++      hasHeldQueuedRuns,
++    );
+   // Workflow threads open with a script; their replacement plan lives on the parent's coordinator row.
+   const workflowOpeningParentId =
+     serverProjection === null
+@@ -3183,6 +3190,27 @@ export default function ChatView(props: ChatViewProps) {
+     );
+     return item ? [item] : [];
+   });
++  const { onResume, isResuming } = useComposerResume({
++    environmentId,
++    routeThreadKey,
++    currentRouteThreadKeyRef,
++    activeThread,
++    resumableRunId,
++    continuesWithMessage: limitStopBehindNotices !== null,
++    hasHeldQueuedRuns,
++    canResume: canResume && missingWorkspace === null,
++    isSendBusy,
++    isRevertingCheckpoint,
++    threadDetailLoading,
++    activeEnvironmentUnavailable,
++    runtimeMode,
++    localCheckoutBranchMismatch,
++    composerRef,
++    persistThreadSettingsForNextTurn,
++    clearUsageLimitsFor,
++    scrollToEnd,
++    setThreadError,
++  });
+   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
+     limitRecoveryRun !== null && activeThreadShell !== null
+       ? {
+@@ -3207,7 +3235,21 @@ export default function ChatView(props: ChatViewProps) {
+             if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+           },
+         }
+-      : null,
++      : limitStopBehindNotices !== null && activeThreadShell !== null
++        ? {
++            runId: limitStopBehindNotices.runId,
++            errorCode: limitStopBehindNotices.errorCode,
++            resetAt: limitStopBehindNotices.resetAt,
++            isRetry: false,
++            stoppedAt: limitStopBehindNotices.stoppedAt ?? activeThreadShell.updatedAt,
++            settled: activeThreadShell.settledOverride === "settled",
++            requestPending: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
++            recovery: null,
++            snoozedUntil: activeThreadShell.snoozedUntil,
++            timestampFormat,
++            onContinue: () => void onResume(),
++          }
++        : null,
+     messages,
+   );
+   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+@@ -3641,26 +3683,6 @@ export default function ChatView(props: ChatViewProps) {
+     setPendingServerThreadStartFromOriginByThreadId,
+     scheduleComposerFocus: scheduleComposerFocusStable,
+   });
+-  const { onResume, isResuming } = useComposerResume({
+-    environmentId,
+-    routeThreadKey,
+-    currentRouteThreadKeyRef,
+-    activeThread,
+-    resumableRunId,
+-    hasHeldQueuedRuns,
+-    canResume: canResume && missingWorkspace === null,
+-    isSendBusy,
+-    isRevertingCheckpoint,
+-    threadDetailLoading,
+-    activeEnvironmentUnavailable,
+-    runtimeMode,
+-    localCheckoutBranchMismatch,
+-    composerRef,
+-    persistThreadSettingsForNextTurn,
+-    clearUsageLimitsFor,
+-    scrollToEnd,
+-    setThreadError,
+-  });
+   const { onSend, captureDetachedSend } = useComposerSend({
+     environmentId,
+     workspaceMissing: missingWorkspace !== null,
 diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
-index f673e1e077..8ceb329e9d 100644
+index 176267c239..f83062d761 100644
 --- a/apps/web/src/components/CommandPalette.tsx
 +++ b/apps/web/src/components/CommandPalette.tsx
 @@ -81,6 +81,7 @@ import {
@@ -87,10 +187,10 @@ index f673e1e077..8ceb329e9d 100644
    PinIcon,
    PinOffIcon,
    PlugIcon,
-@@ -2117,6 +2118,17 @@ function OpenCommandPaletteDialog(props: {
+@@ -2129,6 +2130,17 @@ function OpenCommandPaletteDialog(props: {
      });
    }
- 
+
 +  actionItems.push({
 +    kind: "action",
 +    value: "action:agent-map",
@@ -105,28 +205,202 @@ index f673e1e077..8ceb329e9d 100644
    actionItems.push({
      kind: "action",
      value: "action:usage",
+diff --git a/apps/web/src/components/Sidebar.drag.ts b/apps/web/src/components/Sidebar.drag.ts
+index fa41c62d38..672dcbb191 100644
+--- a/apps/web/src/components/Sidebar.drag.ts
++++ b/apps/web/src/components/Sidebar.drag.ts
+@@ -8,6 +8,7 @@ import {
+   type SidebarListMarker,
+   type SidebarSection,
+ } from "./Sidebar.logic";
++import { listsCards } from "./sidebar/sidebarCards";
+
+ const stationary = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+ const hidden = { ...stationary, scaleY: 0 };
+@@ -22,6 +23,13 @@ function offsetBy(y: number) {
+   }
+   return offset;
+ }
++/** The row above the drop slot carries the slot's height, so its card can paint the slot. */
++type SlotTransform = typeof stationary & { readonly slot?: number };
++/** Lets the card of the row above the drop slot paint the slot too. */
++export function dropSlotStyle(transform: object | null): object | undefined {
++  const slot = (transform as SlotTransform | null)?.slot;
++  return slot === undefined ? undefined : { "--sidebar-card-slot": `${slot}px` };
++}
+ type Row = Exclude<SidebarListItem, { kind: "marker" }>;
+ type Layout = Parameters<SortingStrategy>[0];
+ const isShelfHeader = (item: SidebarListItem | undefined) =>
+@@ -292,10 +300,22 @@ export function createSidebarSortingStrategy(input: {
+       if (groups[name].length > 0) projected.push(...groups[name]);
+       else marker(`${name}-placeholder`);
+     };
++    const activeSection = () => {
++      section("active");
++      if (!items.some((item) => item.kind === "marker" && item.marker === "loose-header")) return;
++      // The heading of ungrouped threads stays above the first one, and leaves with the last.
++      const first = projected.findIndex(
++        (item) =>
++          item.kind === "thread" &&
++          item.section === "active" &&
++          (item.key === active.key ? target.group === null : item.group === undefined),
++      );
++      if (first >= 0) projected.splice(first, 0, { kind: "marker", marker: "loose-header" });
++    };
+     marker("pinned-header");
+     projected.push(...groups.pinned);
+     marker("pinned-divider");
+-    section("active");
++    activeSection();
+     if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
+       marker("working-header");
+       projected.push(...groups.working);
+@@ -349,7 +369,18 @@ export function createSidebarSortingStrategy(input: {
+             lastRect.bottom - rects[0].top - heights.reduce((sum, height) => sum + height + 1, -1),
+           )
+         : 0;
+-    const result = items.map(() => hidden);
++    const result: SlotTransform[] = items.map(() => hidden);
++    // Settled draws no cards. Elsewhere a card opens with a heading, so the row above
++    // the slot is in the card the thread lands in.
++    const slot =
++      active.kind === "thread" && target.section !== "settled" && listsCards(items)
++        ? projected.findIndex((item) => item.kind === "thread" && item.key === active.key)
++        : -1;
++    const aboveSlot = projected[slot - 1];
++    const opensSlot =
++      aboveSlot?.kind === "marker"
++        ? aboveSlot.marker === "loose-header"
++        : (aboveSlot?.group ?? null) === (target.group ?? null);
+     let top = rects[0].top;
+     for (const [projectedIndex, item] of projected.entries()) {
+       if (isShelfHeader(item)) {
+@@ -358,7 +389,13 @@ export function createSidebarSortingStrategy(input: {
+       }
+       const index = indices.get(sidebarListItemId(item));
+       const rect = index === undefined ? undefined : rects[index];
+-      if (index !== undefined && rect) result[index] = offsetBy(top - rect.top);
++      if (index !== undefined && rect) {
++        const offset = offsetBy(top - rect.top);
++        result[index] =
++          opensSlot && projectedIndex === slot - 1
++            ? { ...offset, slot: heights[slot]! + 1 }
++            : offset;
++      }
+       top += heights[projectedIndex]! + 1;
+     }
+     result[activeIndex] = stationary;
+diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
+index f50ab05194..52e9e81d52 100644
+--- a/apps/web/src/components/Sidebar.logic.ts
++++ b/apps/web/src/components/Sidebar.logic.ts
+@@ -212,6 +212,7 @@ export type SidebarListMarker =
+   | "active-placeholder"
+   | "settled-placeholder"
+   | "pinned-divider"
++  | "loose-header"
+   | "working-header"
+   | "snoozed-header"
+   | "settled-header";
+@@ -279,6 +280,9 @@ type SidebarDropTarget = {
+   readonly stays?: true;
+ };
+
++/** A marker that sits among a section's rows and ends nothing. */
++const isInnerMarker = (marker: SidebarListMarker) =>
++  marker === "loose-header" || marker.endsWith("-placeholder");
+ const inGroup = (item: SidebarListItem | undefined, group: string) =>
+   item?.kind === "thread" && item.group === group;
+ const hiddenIn = (item: SidebarListItem | undefined, group: string) =>
+@@ -368,7 +372,7 @@ export function resolveSidebarDropTarget(
+     .slice(at + block.length)
+     .find((item, index, rest) =>
+       item.kind === "marker"
+-        ? !item.marker.endsWith("-placeholder")
++        ? !isInnerMarker(item.marker)
+         : item.kind === "thread" || inGroup(rest[index + 1], item.group),
+     );
+   // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+@@ -382,9 +386,9 @@ export function resolveSidebarDropTarget(
+     const item = moved[index];
+     if (!item) return null;
+     if (item.kind === "marker") {
+-      // The Pinned label and the placeholders sit inside a section, before its rows. A drop on
++      // The Pinned label, the ungrouped heading and the placeholders sit inside a section. A drop on
+       // one still has the section's first row as its bound; without it the keys sort last.
+-      return item.marker === "pinned-header" || item.marker.endsWith("-placeholder")
++      return item.marker === "pinned-header" || isInnerMarker(item.marker)
+         ? lead(index + step, step)
+         : null;
+     }
+@@ -408,12 +412,15 @@ export function resolveSidebarDropTarget(
+     !(group === active.group && before?.kind === "group")
+       ? sidebarListItemId(next!)
+       : undefined;
++  // Moving past the ungrouped heading alone passes no row.
++  const passesHeading =
++    over.kind === "marker" && over.marker === "loose-header" && Math.abs(at - activeIndex) === 1;
+   let top = at;
+   if (joins) while (inGroup(moved[top - 1], group)) top -= 1;
+   return {
+     ...(heir === undefined ? {} : { heir }),
+     ...(joins ? { above: moved.slice(top, at).map(sidebarListItemId) } : {}),
+-    ...(at === activeIndex && group === own ? { stays: true as const } : {}),
++    ...((at === activeIndex || passesHeading) && group === own ? { stays: true as const } : {}),
+     section,
+     pinnedOrder,
+     activeOrder,
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 00df0acc59..d4236f7f5b 100644
+index 51e109708f..dd72d67c49 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -115,6 +115,7 @@ import { readLocalApi } from "../localApi";
+@@ -119,6 +119,7 @@ import { readLocalApi } from "../localApi";
  import { configuredHostedAppUrl } from "../hostedPairing";
  import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
  import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 +import { SidebarGroupTabs, useSidebarGroupTabs } from "./sidebar/SidebarGroupTabs";
  import {
-   isSubfolderOfRepositoryGroup,
    pickableProjectGroups,
-@@ -522,6 +523,8 @@ function routeThreadOnly(
- 
+   projectDisplayNamesByKey,
+@@ -272,6 +273,12 @@ import {
+   SidebarThreadGroup,
+   useSidebarOutlines,
+ } from "./sidebar/SidebarThreadGroup";
++import {
++  groupCardColors,
++  listsCards,
++  LOOSE_CARD_COLOR,
++  sidebarCardEdges,
++} from "./sidebar/sidebarCards";
+ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+ import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
+ import { onNavigationBlocked } from "../lib/navigationBlockers";
+@@ -310,6 +317,7 @@ import {
+ } from "./sidebar/SidebarProjectFolderHeader";
+ import {
+   SidebarDragBoundary,
++  SidebarLooseHeader,
+   SidebarSectionHeader,
+   SidebarSectionPlaceholder,
+ } from "./sidebar/SidebarListMarkers";
+@@ -373,6 +381,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
+
+ // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
+ const MemoSortableThreadRow = memo(SortableThreadRow);
++const NO_CARDS: ReturnType<typeof sidebarCardEdges> = new Map();
+
+ // Rows call the strategy only while dragging, so between drags one fixed strategy keeps them still.
+ const IDLE_SORTING_STRATEGY = () => null;
+@@ -533,6 +542,8 @@ function routeThreadOnly(
+
  // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
  function useSidebarThreads(input: {
 +  // Lists one thread group only; search still covers every thread.
 +  readonly groupId: string | null;
    readonly projectScopeKey: string | null;
    readonly scopedProjectKeys: ReadonlySet<string> | null;
-   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
-@@ -537,6 +540,7 @@ function useSidebarThreads(input: {
+   readonly serverConfigs: ReadonlySet<EnvironmentId>;
+@@ -548,6 +559,7 @@ function useSidebarThreads(input: {
    readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
  }) {
    const {
@@ -134,16 +408,16 @@ index 00df0acc59..d4236f7f5b 100644
      projectScopeKey,
      scopedProjectKeys,
      serverConfigs,
-@@ -603,7 +607,7 @@ function useSidebarThreads(input: {
+@@ -614,7 +626,7 @@ function useSidebarThreads(input: {
    });
- 
+
    const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
 -    partition;
 +    groupId === null ? partition : partitionOfGroup(partition, groupId);
    // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
    const olderSettledShelf = useOlderSettledShelf({
      scopes: resolveOlderSettledScopes({
-@@ -624,7 +628,9 @@ function useSidebarThreads(input: {
+@@ -635,7 +647,9 @@ function useSidebarThreads(input: {
      parkedRouteThreadKey: shelfRouteThreadKey,
      settledLimit: settledVisibleCount,
      isListedSettled: olderSettledShelf.isListed,
@@ -154,7 +428,7 @@ index 00df0acc59..d4236f7f5b 100644
    });
    const olderSettledFailed = useOlderSettledShelfGrowth(
      olderSettledShelf,
-@@ -685,6 +691,11 @@ function useSidebarThreads(input: {
+@@ -696,6 +710,11 @@ function useSidebarThreads(input: {
    }
    return {
      ...partition,
@@ -166,10 +440,10 @@ index 00df0acc59..d4236f7f5b 100644
      workingShelfEnabled,
      threads,
      searchableThreads:
-@@ -737,6 +748,24 @@ function useSidebarThreads(input: {
+@@ -748,6 +767,24 @@ function useSidebarThreads(input: {
    };
  }
- 
+
 +function partitionOfGroup(
 +  partition: ReturnType<typeof partitionSidebarThreads>,
 +  groupId: string,
@@ -191,10 +465,10 @@ index 00df0acc59..d4236f7f5b 100644
  function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
    const {
      threads,
-@@ -1324,6 +1353,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1350,6 +1387,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      clearSelection();
-     setPersistedProjectScopeKeys([]);
-   }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+     setPersistedProjectScopeKeys(widenedProjectScopeKeys);
+   }, [clearSelection, widenedProjectScopeKeys, setPersistedProjectScopeKeys]);
 +  const groupTab = useSidebarGroupTabs(threads, routeRowThreadKey);
 +  const pickGroupTab = useStableCallback((groupId: string | null) => {
 +    clearSelection();
@@ -204,7 +478,7 @@ index 00df0acc59..d4236f7f5b 100644
    const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
    const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
    if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
-@@ -1489,6 +1524,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1513,6 +1556,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
      pinnedKeys,
      activeKeys,
    } = useSidebarThreads({
@@ -212,7 +486,113 @@ index 00df0acc59..d4236f7f5b 100644
      projectScopeKey,
      scopedProjectKeys,
      serverConfigs,
-@@ -4496,6 +4532,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1548,6 +1592,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       loadedThreads: threads,
+     });
+   const pinnedByGroup = pinnedThreadsByGroup(threads);
++  // From every loaded thread, so a group keeps its color whatever the list shows.
++  const cardColors = groupCardColors(
++    threads.flatMap((thread) => (thread.archivedAt === null && thread.group ? [thread.group] : [])),
++  );
+   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
+     threadGroupPinTargets(
+       { section: outline.section, groupId: outline.group.id },
+@@ -2566,6 +2614,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     items.push({ kind: "marker", marker: "pinned-divider" });
+     const activeRows = rowsOf(activeThreads, "active");
+     items.push({ kind: "marker", marker: "active-placeholder" });
++    // Active lists its groups first, so the threads outside any group are its tail.
++    const loose =
++      projectFolders === null && listsCards([...pinnedRows, ...activeRows])
++        ? activeRows.findIndex((item) => item.kind === "thread" && item.group === undefined)
++        : -1;
++    if (loose >= 0) activeRows.splice(loose, 0, { kind: "marker", marker: "loose-header" });
+     items.push(...activeRows);
+     if (workingThreads.length > 0) {
+       items.push({ kind: "marker", marker: "working-header" });
+@@ -4039,6 +4093,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                     "relative flex flex-col gap-px",
+                     sidebarListItems.length > 0 && "flex-1",
+                     actionSweep !== null && "**:pointer-events-none",
++                    dragState !== null && !isContextDrag && "sidebar-cards-sorting",
+                     // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
+                     // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
+                     // A group drag projects none.
+@@ -4058,6 +4113,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                       dragState === null || isContextDrag
+                         ? undefined
+                         : groupOutlines.get(dragState.activeKey);
++                    const liftedKey =
++                      dragState === null || isContextDrag || draggedOutline
++                        ? null
++                        : dragState.activeKey;
++                    const cardEdges =
++                      projectFolders === null
++                        ? sidebarCardEdges(sidebarListItems, liftedKey)
++                        : NO_CARDS;
++                    // The dragged row keeps its own gap, so picking it up does not change its height.
++                    const restingEdges =
++                      projectFolders !== null || liftedKey === null
++                        ? cardEdges
++                        : sidebarCardEdges(sidebarListItems, null);
++                    // The dragged row keeps its card's inset, so its height and text stay put.
++                    const draggedCardColor = (key: string, group: string | undefined) =>
++                      key === liftedKey &&
++                      cardEdges.size > 0 &&
++                      dragState?.activeSection !== "settled" &&
++                      dragState?.activeSection !== "snoozed"
++                        ? ((group && cardColors.get(group)) ?? LOOSE_CARD_COLOR)
++                        : undefined;
+                     const renderThreadRow = (
+                       thread: EnvironmentThreadShell,
+                       section: SidebarSection,
+@@ -4105,6 +4181,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                           groupTint={
+                             groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
+                           }
++                          cardColor={
++                            cardEdges.has(threadKey)
++                              ? outline
++                                ? cardColors.get(outline.group.id)
++                                : LOOSE_CARD_COLOR
++                              : draggedCardColor(threadKey, outline?.group.id)
++                          }
++                          cardTop={cardEdges.get(threadKey)?.top}
++                          cardBottom={cardEdges.get(threadKey)?.bottom}
++                          cardGap={section === "pinned" && restingEdges.get(threadKey)?.top}
+                           layout={rowLayout}
+                           section={section}
+                           navigationParent={
+@@ -4215,6 +4301,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                             key={outline.id}
+                             outline={outline}
+                             tint={groupTintEnabled ? groupIconColor(outline.group.icon) : undefined}
++                            cardColor={
++                              cardEdges.has(outline.id)
++                                ? cardColors.get(outline.group.id)
++                                : undefined
++                            }
++                            cardBottom={cardEdges.get(outline.id)?.bottom}
+                             canEdit={canOperateThreads(outline.members)}
+                             canSettle={canOperateThreads(outline.members, true)}
+                             canPin={
+@@ -4376,6 +4468,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                             />,
+                           );
+                           break;
++                        case "loose-header":
++                          items.push(
++                            <SidebarLooseHeader
++                              key="loose-header"
++                              label={gt({ context: "sidebar section" })`Other threads`}
++                              bottom={cardEdges.get(sidebarListItemId(item))?.bottom === true}
++                            />,
++                          );
++                          break;
+                         case "active-placeholder":
+                           items.push(
+                             <SidebarSectionPlaceholder
+@@ -4507,6 +4608,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
            ) : null}
          </SidebarGroup>
        </SidebarContent>
@@ -221,18 +601,18 @@ index 00df0acc59..d4236f7f5b 100644
      </SidebarFolderDrop>
    );
 diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
-index 80eb2b4a99..fb842ece39 100644
+index 5bbb6fe4c3..f14efa4180 100644
 --- a/apps/web/src/components/chat/ChatHeader.tsx
 +++ b/apps/web/src/components/chat/ChatHeader.tsx
-@@ -52,6 +52,7 @@ import { observeResize } from "~/lib/observeResize";
+@@ -51,6 +51,7 @@ import { observeResize } from "~/lib/observeResize";
  import { cn } from "~/lib/utils";
  import { textDirection } from "~/textDirection";
  import { useClientSettings } from "../../hooks/useSettings";
 +import { EnsembleLink } from "../agents/EnsembleLink";
  import { GuestShareIndicator } from "./GuestShareControls";
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
- 
-@@ -454,6 +455,7 @@ export const ChatHeader = memo(function ChatHeader({
+
+@@ -486,6 +487,7 @@ export const ChatHeader = memo(function ChatHeader({
            ) : null}
          </WorkspaceBreadcrumbItem>
        </WorkspaceBreadcrumb>
@@ -240,34 +620,299 @@ index 80eb2b4a99..fb842ece39 100644
        {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
      </div>
    );
+diff --git a/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx b/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
+index c390f00cc2..1224acd57d 100644
+--- a/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsPanel.browser.test.tsx
+@@ -303,6 +303,8 @@ function setup(input: {
+     : null;
+   state.commitHook = Promise.withResolvers();
+   useRightPanelStore.setState({ threadPanelVisibilityByThreadKey: {} });
++  // The card starts closed in a thread.
++  useRightPanelStore.getState().setThreadPanelOpen(threadRef, "inline", true);
+   const anchor = document.createElement("div");
+   document.body.append(anchor);
+   return {
+diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+index 510a3b9860..0b811c3530 100644
+--- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
+@@ -345,7 +345,10 @@ function UsageAccessRow({
+   );
+ }
+
+-/** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
++/**
++ * The thread's context window. The bar fills as context is used. It is full where the chat
++ * compacts itself, if that comes before the end of the window.
++ */
+ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
+   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
+   const used =
+@@ -354,10 +357,12 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+       : null;
+   const threshold = usage.autoCompactThreshold ?? null;
+   const { inputTokens = null, cachedInputTokens = null, outputTokens = null } = usage;
+-  const tick =
++  const compactsAt =
+     maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
+-      ? (threshold / maxTokens) * 100
++      ? threshold
+       : null;
++  const fill =
++    compactsAt === null ? used : Math.round(Math.min(100, (usage.usedTokens / compactsAt) * 100));
+   const gt = useGT();
+   const m = useMessages();
+   const locale = useFormattingLocale();
+@@ -394,13 +399,18 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
+       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+         <UsageRow
+           label={gt({ context: "context window row label" })`Context`}
+-          fill={used}
+-          tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
+-          tick={tick}
++          fill={fill}
++          tone={
++            fill === null || fill < 80
++              ? null
++              : fill >= 90 && compactsAt === null
++                ? "error"
++                : "warning"
++          }
+           muted
+           value={
+             maxTokens !== null
+-              ? `${usedTokens} / ${formatContextWindowTokens(maxTokens, locale)}`
++              ? `${usedTokens} / ${formatContextWindowTokens(compactsAt ?? maxTokens, locale)}`
+               : usedTokens
+           }
+           ariaValue={used !== null ? gt`${{ used }}% used` : gt`${{ usedTokens }} tokens used`}
+diff --git a/apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx b/apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx
+index 726407493f..83a5c1c198 100644
+--- a/apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx
++++ b/apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx
+@@ -37,8 +37,11 @@ type RecoveryProps = {
+   timestampFormat: TimestampFormat;
+   resetPassed?: boolean;
+   displayPassed?: boolean;
+-  onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
+-};
++} & (
++  | { onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void> }
++  /** The server cannot schedule this stop, so the notice only offers to go on after the reset. */
++  | { onContinue: () => void }
++);
+
+ function parseEpochMs(isoDate: string | null): number | null {
+   if (isoDate === null) return null;
+@@ -98,9 +101,14 @@ function usageLimitRecoveryBannerItem(
+   const displayPassed = props.displayPassed ?? (displayAtMs !== null && displayAtMs <= Date.now());
+   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
+-  const recoveryActions = canSchedule ? (
+-    <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
+-  ) : null;
++  const recoveryActions =
++    "onContinue" in props ? (
++      (resetPassed || resetAtMs === null) && !props.requestPending ? (
++        <ContinueAction onContinue={props.onContinue} />
++      ) : null
++    ) : canSchedule ? (
++      <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
++    ) : null;
+   const resumesUpcoming = resumes && !displayPassed;
+   const shownAt = resumesUpcoming ? displayAt : resetAt;
+   const formattedTime = shownAt
+@@ -157,7 +165,24 @@ function usageLimitRecoveryBannerItem(
+   };
+ }
+
+-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
++function ContinueAction({ onContinue }: { onContinue: () => void }) {
++  const gt = useGT();
++  return (
++    <span className="flex items-center px-1">
++      <InlineButton touchTarget="padded" onClick={onContinue}>
++        {gt`Resume now`}
++      </InlineButton>
++    </span>
++  );
++}
++
++function RecoveryActions({
++  runId,
++  resetAt,
++  recovery,
++  snoozedUntil,
++  onChange,
++}: Extract<RecoveryProps, { onChange: unknown }>) {
+   const m = useMessages();
+   const gt = useGT();
+   const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
+diff --git a/apps/web/src/components/chat/threadSelections.ts b/apps/web/src/components/chat/threadSelections.ts
+index 4efd986c15..df7fc4148e 100644
+--- a/apps/web/src/components/chat/threadSelections.ts
++++ b/apps/web/src/components/chat/threadSelections.ts
+@@ -5,6 +5,7 @@ import type {
+ } from "@t3tools/client-runtime/state/shell";
+ import {
+   deriveLatestThreadRun,
++  deriveLimitStopBehindNotices,
+   deriveProviderSubagentStatus,
+   deriveResumableRunId,
+   deriveRunlessWorkStartedAt,
+@@ -28,13 +29,16 @@ type Rows = ReadonlyArray<ThreadStructureVisibleTurnItem>;
+ function deriveRunState(structure: ThreadStructure | null, providers: ProviderDrivers | undefined) {
+   if (structure === null) return null;
+   const runtime = deriveThreadStructureRuntime(structure);
++  const resumableRunId = deriveResumableRunId(structure, runtime);
+   return {
+     latestRun: deriveLatestThreadRun(structure),
+     activityRun: deriveThreadActivityRun(structure, providers),
+     runtime,
+     runlessWorkStartedAt: deriveRunlessWorkStartedAt(structure),
+     providerSubagentStatus: deriveProviderSubagentStatus(structure),
+-    resumableRunId: deriveResumableRunId(structure, runtime),
++    resumableRunId,
++    limitStopBehindNotices:
++      resumableRunId === null ? deriveLimitStopBehindNotices(structure) : null,
+   };
+ }
+
+diff --git a/apps/web/src/components/chat/useComposerResume.browser.test.tsx b/apps/web/src/components/chat/useComposerResume.browser.test.tsx
+index 384269df41..06495bca10 100644
+--- a/apps/web/src/components/chat/useComposerResume.browser.test.tsx
++++ b/apps/web/src/components/chat/useComposerResume.browser.test.tsx
+@@ -45,13 +45,15 @@ function composerShowing(selectedModelSelection: typeof threadAModel) {
+ function ResumeButton(props: {
+   readonly composerRef: ComposerHandleRef;
+   readonly persistSettings: () => Promise<AtomCommandResult<void, unknown>>;
++  readonly continuesWithMessage?: boolean;
+ }) {
+   const { onResume } = useComposerResume({
+     environmentId: EnvironmentId.make("environment:test"),
+     routeThreadKey: "environment:test:thread:a",
+     currentRouteThreadKeyRef: { current: "environment:test:thread:a" },
+     activeThread: { id: threadA } as never,
+-    resumableRunId: RunId.make("run:interrupted"),
++    resumableRunId: props.continuesWithMessage ? null : RunId.make("run:interrupted"),
++    continuesWithMessage: props.continuesWithMessage ?? false,
+     hasHeldQueuedRuns: false,
+     canResume: true,
+     isSendBusy: false,
+@@ -92,3 +94,25 @@ it("continues on the resumed thread's model after the composer moves to another
+     modelSelection: threadAModel,
+   });
+ });
++
++it("asks for the work to go on when the server cannot resume the stopped run", async () => {
++  const { startedTurn } = setup();
++  const composerRef: ComposerHandleRef = { current: composerShowing(threadAModel) };
++  await using screen = await render(
++    <ResumeButton
++      composerRef={composerRef}
++      persistSettings={async () => AsyncResult.success(undefined)}
++      continuesWithMessage
++    />,
++  );
++
++  await screen.getByRole("button", { name: "Resume" }).click();
++
++  const turn = await startedTurn.promise;
++  expect(turn).toMatchObject({
++    threadId: threadA,
++    message: { text: "Continue where you left off." },
++    modelSelection: threadAModel,
++  });
++  expect(turn).not.toHaveProperty("manualContinuationOfRunId");
++});
+diff --git a/apps/web/src/components/chat/useComposerResume.ts b/apps/web/src/components/chat/useComposerResume.ts
+index c558e3128d..6533db9396 100644
+--- a/apps/web/src/components/chat/useComposerResume.ts
++++ b/apps/web/src/components/chat/useComposerResume.ts
+@@ -3,6 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+
+ import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+ import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
++import { MANUAL_CONTINUATION_FALLBACK_TEXT } from "@t3tools/client-runtime/operations";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import {
+   isAtomCommandInterrupted,
+@@ -26,6 +27,8 @@ interface ComposerResumeInput {
+   readonly currentRouteThreadKeyRef: { readonly current: string | null };
+   readonly activeThread: EnvironmentThreadShell | undefined;
+   readonly resumableRunId: RunId | null;
++  /** The server cannot resume the stopped run any more, so Resume sends a message instead. */
++  readonly continuesWithMessage: boolean;
+   readonly hasHeldQueuedRuns: boolean;
+   readonly canResume: boolean;
+   readonly isSendBusy: boolean;
+@@ -48,7 +51,7 @@ interface ComposerResumeInput {
+ }
+
+ /**
+- * Resumes an interrupted run and/or releases the turns held
++ * Resumes an interrupted run, or asks for its work to go on, and/or releases the turns held
+  * in its queue. Shares the per-route send lock with the composer's send paths.
+  */
+ export function useComposerResume(input: ComposerResumeInput) {
+@@ -59,6 +62,7 @@ export function useComposerResume(input: ComposerResumeInput) {
+     currentRouteThreadKeyRef,
+     activeThread,
+     resumableRunId,
++    continuesWithMessage,
+     hasHeldQueuedRuns,
+     canResume,
+     isSendBusy,
+@@ -104,7 +108,7 @@ export function useComposerResume(input: ComposerResumeInput) {
+     setThreadError(threadId, null);
+     // Commands settle into a result, so this always runs.
+     const resume = async () => {
+-      if (resumableRunId === null) {
++      if (resumableRunId === null && !continuesWithMessage) {
+         return resumeThreadQueue({ environmentId, input: { threadId } });
+       }
+       // Read before the first await: the composer follows the route, so after the user switches
+@@ -125,12 +129,12 @@ export function useComposerResume(input: ComposerResumeInput) {
+         environmentId,
+         input: {
+           threadId,
+-          manualContinuationOfRunId: resumableRunId,
++          ...(resumableRunId === null ? {} : { manualContinuationOfRunId: resumableRunId }),
+           ...(modelSelection ? { modelSelection } : {}),
+           message: {
+             messageId: newMessageId(),
+             role: "user",
+-            text: "",
++            text: resumableRunId === null ? MANUAL_CONTINUATION_FALLBACK_TEXT : "",
+             attachments: [],
+           },
+           runtimeMode,
 diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
-index 28c7d064bf..ff34b9bfe6 100644
+index 8999090de9..d0bfa3aa44 100644
 --- a/apps/web/src/components/sidebar/SidebarChrome.tsx
 +++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
-@@ -1,4 +1,10 @@
--import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
-+import {
-+  ArrowLeftIcon,
-+  ArrowRightIcon,
-+  ChartNoAxesColumnIcon,
+@@ -2,6 +2,7 @@ import {
+   ArrowLeftIcon,
+   ArrowRightIcon,
+   ChartNoAxesColumnIcon,
 +  NetworkIcon,
-+  SettingsIcon,
-+} from "lucide-react";
- import type { ReactNode } from "react";
- import { T, useGT } from "gt-react";
- import { memo } from "react";
-@@ -172,10 +178,8 @@ function HistoryNavigationButton({
+   SettingsIcon,
+   GiftIcon,
+ } from "lucide-react";
+@@ -180,11 +181,9 @@ function HistoryNavigationButton({
  }
- 
+
  function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 -  const gt = useGT();
+   const router = useRouter();
    return (
      <Link
 -      aria-label={gt`T3 Code home`}
        className={cn(
          "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
          onBackdrop ? "text-white" : "text-foreground",
-@@ -190,7 +194,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+@@ -205,7 +204,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
  function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
    return (
      <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
@@ -276,7 +921,7 @@ index 28c7d064bf..ff34b9bfe6 100644
        <span
          className={cn(
            "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-@@ -198,7 +202,7 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+@@ -213,7 +212,7 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
          )}
        >
          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
@@ -285,7 +930,7 @@ index 28c7d064bf..ff34b9bfe6 100644
        </span>
      </span>
    );
-@@ -315,6 +319,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+@@ -337,6 +336,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                onClick={handleIssuesClick}
              />
            ) : null}
@@ -300,20 +945,433 @@ index 28c7d064bf..ff34b9bfe6 100644
            {!hiddenEntries.includes("usage") ? (
              <SidebarUtilityItem
                icon={<ChartNoAxesColumnIcon />}
-diff --git a/apps/web/src/components/sidebar/mainAppLocation.ts b/apps/web/src/components/sidebar/mainAppLocation.ts
-index c66671fcf6..09b0e88103 100644
---- a/apps/web/src/components/sidebar/mainAppLocation.ts
-+++ b/apps/web/src/components/sidebar/mainAppLocation.ts
-@@ -16,7 +16,8 @@ export function isAppModalPage(pathname: string) {
- 
- export function isSidebarUtilityPage(pathname: string) {
-   return (
--    pathname.startsWith("/projects/") || /^\/(pull-requests|issues|workflows)\/?$/.test(pathname)
-+    pathname.startsWith("/projects/") ||
-+    /^\/(pull-requests|issues|workflows|agents)\/?$/.test(pathname)
+diff --git a/apps/web/src/components/sidebar/SidebarListMarkers.tsx b/apps/web/src/components/sidebar/SidebarListMarkers.tsx
+index a8503fe130..b432e7357c 100644
+--- a/apps/web/src/components/sidebar/SidebarListMarkers.tsx
++++ b/apps/web/src/components/sidebar/SidebarListMarkers.tsx
+@@ -1,7 +1,7 @@
+ import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
+ import { useSortable } from "@dnd-kit/sortable";
+ import { CSS } from "@dnd-kit/utilities";
+-import { type ReactNode, useLayoutEffect } from "react";
++import { type CSSProperties, type ReactNode, useLayoutEffect } from "react";
+ import { cn } from "~/lib/utils";
+ import {
+   animateSidebarLayoutChanges,
+@@ -9,12 +9,15 @@ import {
+   type SidebarListMarker,
+ } from "../Sidebar.logic";
+ import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
++import { LOOSE_CARD_COLOR, sidebarCardClassName } from "./sidebarCards";
++import { dropSlotStyle } from "../Sidebar.drag";
+
+ function SortableSidebarMarker(props: {
+   marker: SidebarListMarker;
+   className?: string;
+   children?: ReactNode;
+   revealOverflow?: boolean;
++  style?: CSSProperties;
+   "data-testid"?: string;
+ }) {
+   const { node, setNodeRef, transform, transition } = useSortable({
+@@ -35,6 +38,8 @@ function SortableSidebarMarker(props: {
+       data-testid={props["data-testid"]}
+       className={cn("list-none", props.className)}
+       style={{
++        ...props.style,
++        ...dropSlotStyle(transform),
+         transform: CSS.Translate.toString(transform),
+         transition: props.marker.endsWith("-placeholder") ? "none" : transition,
+         visibility: transform?.scaleY === 0 ? "hidden" : undefined,
+@@ -110,6 +115,25 @@ export function SidebarDragBoundary(props: {
    );
  }
- 
+
++/** The heading of the card that holds the active threads outside any group. */
++export function SidebarLooseHeader(props: { label: string; bottom: boolean }) {
++  return (
++    <SortableSidebarMarker
++      marker="loose-header"
++      data-testid="sidebar-loose-header"
++      className={cn(
++        "flex h-12.5 shrink-0 items-center",
++        sidebarCardClassName({ top: true, gap: true, loose: true, bottom: props.bottom }),
++      )}
++      style={{ "--sidebar-card-color": LOOSE_CARD_COLOR } as CSSProperties}
++    >
++      <span className="min-w-0 truncate px-2.5 text-sm font-semibold text-sidebar-foreground">
++        {props.label}
++      </span>
++    </SortableSidebarMarker>
++  );
++}
++
+ export function SidebarSectionHeader(props: {
+   marker: "working-header" | "snoozed-header" | "settled-header";
+   label: string;
+@@ -130,7 +154,7 @@ export function SidebarSectionHeader(props: {
+     <SortableSidebarMarker
+       marker={props.marker}
+       data-testid={`sidebar-${props.marker}`}
+-      className={cn("relative mx-0.5 h-8", props.className)}
++      className={cn("sidebar-shelf-header relative mx-0.5 h-8", props.className)}
+     >
+       <CollapsibleSectionHeader
+         data-sidebar-row={props.count > 0 ? `shelf:${shelf}` : undefined}
+diff --git a/apps/web/src/components/sidebar/SidebarThreadGroup.tsx b/apps/web/src/components/sidebar/SidebarThreadGroup.tsx
+index 9fe3b4e18a..fc71a2a95a 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadGroup.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadGroup.tsx
+@@ -20,7 +20,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
+ import { useSortable } from "@dnd-kit/sortable";
+ import { CSS } from "@dnd-kit/utilities";
+ import * as Schema from "effect/Schema";
+-import { useLayoutEffect, useState } from "react";
++import { type CSSProperties, useLayoutEffect, useState } from "react";
+ import { useLocalStorage } from "../../hooks/useLocalStorage";
+ import { useDeadlinePassed } from "../../hooks/useDeadline";
+ import { observeResize } from "~/lib/observeResize";
+@@ -61,6 +61,8 @@ import {
+   TopStatusIcon,
+   resolveThreadStatusPresentation,
+ } from "./SidebarThreadRow";
++import { sidebarCardClassName } from "./sidebarCards";
++import { dropSlotStyle } from "../Sidebar.drag";
+ import { Button } from "../ui/button";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+@@ -264,6 +266,10 @@ export function SidebarThreadGroup(props: {
+   newThreadDestinations: () => readonly ThreadGroupDestination[];
+   onNewThread: (projectRef: ScopedProjectRef) => void;
+   tint: ProjectIconColor | undefined;
++  /** The color of the group's card. Without one the heading is a plain row. */
++  cardColor?: string | undefined;
++  /** The heading is the whole card: a collapsed group that shows no row. */
++  cardBottom?: boolean | undefined;
+ }) {
+   const gt = useGT();
+   const { group, active, collapsed, members, id, section } = props.outline;
+@@ -330,6 +336,10 @@ export function SidebarThreadGroup(props: {
+   });
+   const [cutOffName, setCutOffName] = useState<string | null>(null);
+   const dragging = isDragging && !props.contextDrag;
++  const card = props.cardColor !== undefined;
++  const chevron = (
++    <ChevronDownIcon className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")} />
++  );
+   const offset = dragging ? (transform?.y ?? 0) : null;
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the lifted heading's offset to its member rows, so they move in the same frame
+   useLayoutEffect(() => {
+@@ -350,16 +360,34 @@ export function SidebarThreadGroup(props: {
+       ref={setNodeRef}
+       // The gap above is padding: the drag preview sums row heights and ignores margins.
+       className={cn(
+-        "group/thread-group relative flex h-9 shrink-0 list-none items-center pt-1",
++        "group/thread-group relative flex shrink-0 list-none items-center",
++        card
++          ? cn(
++              "h-14 pb-0.5",
++              sidebarCardClassName({
++                top: true,
++                gap: true,
++                bottom: props.cardBottom,
++                lifted: dragging,
++              }),
++            )
++          : "h-9 pt-1",
+         props.tint &&
++          !card &&
+           cn(
+             "isolate before:absolute before:inset-x-0 before:top-1 before:bottom-0 before:-z-10 before:rounded-t-md",
+             collapsed && "before:rounded-b-md",
+             projectIconTintClassName(props.tint),
+           ),
+-        dragging && "z-20 rounded-md bg-sidebar shadow-lg",
++        dragging && (card ? "z-20" : "z-20 rounded-md bg-sidebar shadow-lg"),
+       )}
+       style={{
++        ...(card
++          ? ({
++              "--sidebar-card-color": props.cardColor,
++              ...dropSlotStyle(transform),
++            } as CSSProperties)
++          : {}),
+         transform: props.contextDrag ? undefined : CSS.Translate.toString(transform),
+         transition,
+         visibility: !dragging && transform?.scaleY === 0 ? "hidden" : undefined,
+@@ -393,15 +421,20 @@ export function SidebarThreadGroup(props: {
+         className={cn(
+           // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
+           "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 pe-2.5 any-pointer-coarse:pe-9 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+-          active
++          card && "rounded-lg ps-2.5 font-semibold",
++          active || card
+             ? "text-sidebar-foreground"
+             : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
+         )}
+       >
+-        <ChevronDownIcon
+-          className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
+-        />
+-        {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
++        {card ? null : chevron}
++        {!group.icon ? null : card ? (
++          <span className="sidebar-card-icon -ms-1 flex size-6.5 shrink-0 items-center justify-center rounded-lg">
++            <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" />
++          </span>
++        ) : (
++          <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" />
++        )}
+         <SharedTooltipTrigger
+           render={
+             <span
+@@ -436,7 +469,7 @@ export function SidebarThreadGroup(props: {
+         ) : null}
+         <span
+           className={cn(
+-            "flex min-w-3 justify-center text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
++            "flex min-w-3 items-center justify-center gap-2 text-xs font-normal text-secondary-label tabular-nums not-any-pointer-coarse:group-has-[[data-sidebar-action-for]:focus-visible]/thread-group:opacity-0 not-any-pointer-coarse:group-any-hover/thread-group:opacity-0",
+             menuOpen && "not-any-pointer-coarse:opacity-0",
+           )}
+         >
+@@ -448,12 +481,14 @@ export function SidebarThreadGroup(props: {
+               />
+               <span className="sr-only">{status.label}</span>
+             </>
+-          ) : (
+-            <>
++          ) : card && !collapsed ? null : (
++            // An open card shows its rows, so only a closed one says how many it holds.
++            <span>
+               {members.length}
+               {props.outline.partial ? "+" : null}
+-            </>
++            </span>
+           )}
++          {card ? chevron : null}
+         </span>
+       </button>
+       <Menu
+@@ -469,7 +504,8 @@ export function SidebarThreadGroup(props: {
+         {/* Sits over the count, which hides while this shows. The open menu takes the hover. */}
+         <span
+           className={cn(
+-            "absolute top-1 right-0.5 bottom-0 flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100 sm:right-1",
++            card ? "top-5 right-2 bottom-0.5 sm:right-2.5" : "top-1 right-0.5 bottom-0 sm:right-1",
++            "absolute flex items-center opacity-0 group-any-hover/thread-group:opacity-100 has-[:focus-visible]:opacity-100 any-pointer-coarse:opacity-100",
+             menuOpen && "opacity-100",
+           )}
+         >
+diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+index c0100efffe..3357c1c53a 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -172,6 +172,8 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
+ import { visibleClock } from "~/lib/visibleClock";
+ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
+ import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
++import { sidebarCardClassName } from "./sidebarCards";
++import { dropSlotStyle } from "../Sidebar.drag";
+
+ // The fields thread rows show. Provider status pushes refresh `checkedAt`,
+ // status and auth on every provider; leaving those out keeps each
+@@ -653,7 +655,10 @@ export function SortableThreadRow(
+     setNodeRef,
+     // A drag gives every row a zero offset when it finds its first target. Null keeps the rows
+     // that stay in place from rendering again.
+-    transform: contextDrag || (transform?.y === 0 && transform.scaleY === 1) ? null : transform,
++    transform:
++      contextDrag || (transform?.y === 0 && transform.scaleY === 1 && !dropSlotStyle(transform))
++        ? null
++        : transform,
+     transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
+     isDragging: isDragging && !contextDrag,
+   };
+@@ -891,6 +896,12 @@ type SidebarThreadRowProps = {
+   activeGroup?: boolean | undefined;
+   /** Outline rows: the group's color, drawn behind the row. */
+   groupTint?: ProjectIconColor | undefined;
++  /** The color of the card this row sits in. Without one the row draws no card. */
++  cardColor?: string | undefined;
++  cardTop?: boolean | undefined;
++  cardBottom?: boolean | undefined;
++  /** The row opens a card that no heading precedes. */
++  cardGap?: boolean | undefined;
+   layout: SidebarRowLayout;
+   navigationParent?: string | undefined;
+   /** Read by the list motion, which fades a row that moves into or out of Working. */
+@@ -1872,13 +1883,33 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+   // A growing title is hinted at one line: a card that has not painted yet can be one line short.
+   // Summed in px at the 16px default, then set in rem so the card grows with the interface font
+   // size like its contents do.
+-  const cardHeight = `${sidebarCardHeightRem({
++  const card = props.cardColor !== undefined;
++  const rowHeightRem = sidebarCardHeightRem({
+     middleFolds,
+     bottomFolds,
+     titleLine,
+     reservesWrappedTitle: titleWraps && !titleGrows,
+-  })}rem`;
++  });
++  // In a card the row is as tall as a group's one-line row, with 0.125rem less padding on each side.
++  const cardHeight = `${card ? rowHeightRem - 0.25 : rowHeightRem}rem`;
+   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
++  const cardClassName = card
++    ? sidebarCardClassName({
++        top: props.cardTop,
++        bottom: props.cardBottom,
++        gap: props.cardGap,
++        loose: variant === "card",
++        // A thread dragged on its own can land outside the card.
++        bare: props.dragInGroup != null,
++        lifted: props.followsGroupDrag,
++      })
++    : undefined;
++  const cardStyle = card
++    ? ({
++        "--sidebar-card-color": props.cardColor,
++        ...dropSlotStyle(props.sortable?.transform ?? null),
++      } as CSSProperties)
++    : undefined;
+
+   if (variant !== "card") {
+     const outline = variant === "outline";
+@@ -1897,8 +1928,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+           ? "[contain-intrinsic-size:auto_--spacing(6)]"
+           : "[contain-intrinsic-size:auto_--spacing(9)]",
+     );
+-    // Outline rows show no time, so the hover controls take their own room instead of covering
+-    // the traits at the end of the line.
++    // Outline rows show no time outside a card, so the hover controls take their own room instead of
++    // covering the traits at the end of the line.
+     const controlsTakeRoom = outline && "group-any-hover/sidebar-row:static";
+     // The label only steps aside for a control that takes its place.
+     const hoverControlRenders =
+@@ -1911,15 +1942,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         data-sidebar-section={props.section}
+         {...sortableRootProps}
+         {...(fileDropHandlers ?? {})}
++        style={{ ...sortableRootProps.style, ...cardStyle }}
+         className={cn(
+           "list-none",
+           !outline && skipOffscreenClassName,
+           sortable?.isDragging && "relative z-20",
+-          props.followsGroupDrag && "z-20 bg-sidebar",
++          props.followsGroupDrag && (card ? "z-20" : "z-20 bg-sidebar"),
+           // A dragged row sits at the depth the drop gives it.
+-          (props.dragInGroup ?? outline) && "ps-5",
++          !card && (props.dragInGroup ?? outline) && "ps-5",
+           outline && "relative",
+-          groupTint &&
++          cardClassName,
++          !card &&
++            groupTint &&
+             cn(
+               "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
+               props.lastInGroup && "before:rounded-b-md",
+@@ -1927,7 +1961,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+             ),
+         )}
+       >
+-        {outline && props.dragInGroup !== false ? (
++        {outline && !card && props.dragInGroup !== false ? (
+           // One opacity group: the rail and the branch share pixels where they meet, and two
+           // translucent lines add up there. It ends at the row surface.
+           <span
+@@ -1972,7 +2006,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                   ? "flex flex-col justify-center px-2.5 py-1.5"
+                   : "flex h-9 items-center gap-2.5 px-2.5",
+                 // Lines titles up with the folder name, past its chevron and icon.
+-                outline ? "ps-3" : inFolder && "ps-9",
++                card ? "rounded-lg py-1" : outline ? "ps-3" : inFolder && "ps-9",
+               )}
+               onClick={handleClick}
+               onPointerEnter={intentPrefetch.onPointerEnter}
+@@ -2069,7 +2103,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                       <TopStatusIcon icon={topStatus.icon} />
+                       {outline ? null : topStatus.label}
+                     </span>
+-                  ) : outline ? null : (
++                  ) : outline && !(card && shows("time")) ? null : (
+                     <span className="text-xs">
+                       <RelativeTimeLabel
+                         timestamp={
+@@ -2180,11 +2214,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
+       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
+       className={cn(
+-        "list-none py-0.5 [content-visibility:auto]",
++        "list-none",
++        // A card's edges paint outside its rows, so a row in one skips its surface instead.
++        card ? cardClassName : "py-0.5 [content-visibility:auto]",
+         sortable?.isDragging && "relative z-20",
+-        props.dragInGroup && "ps-5",
++        !card && props.dragInGroup && "ps-5",
+       )}
+-      style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
++      style={{
++        ...sortableRootProps.style,
++        ...(card ? cardStyle : { containIntrinsicSize: `auto ${cardHeight}` }),
++      }}
+     >
+       <ThreadHoverCardTrigger
+         card={detailsTooltip}
+@@ -2200,7 +2239,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+             aria-current={accessibility.current}
+             data-testid="sidebar-row-card"
+             aria-busy={isRegeneratingTitle || undefined}
+-            className={rowSurfaceClassName}
++            className={cn(rowSurfaceClassName, card && "rounded-lg [content-visibility:auto]")}
++            style={card ? { containIntrinsicSize: `auto ${cardHeight}` } : undefined}
+             onClick={handleClick}
+             onPointerEnter={intentPrefetch.onPointerEnter}
+             onPointerLeave={intentPrefetch.onPointerLeave}
+@@ -2215,7 +2255,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+             unstyled contents would overflow a fixed height onto the next card. */}
+         <div
+           className={cn(
+-            "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
++            "relative z-10 px-(--sidebar-row-content-inset)",
++            card ? "py-1.5" : "py-(--sidebar-content-inset)",
+             titleGrows ? "min-h-(--sidebar-card-height)" : "h-(--sidebar-card-height)",
+           )}
+           style={{ "--sidebar-card-height": cardHeight } as CSSProperties}
+diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx
+index 16205ef6fd..9d5b8f4f8d 100644
+--- a/apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx
++++ b/apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx
+@@ -217,8 +217,8 @@ describe("SidebarUpdatePill install", () => {
+
+ describe("SidebarChromeFooter at the narrowest sidebar", () => {
+   it.each([
+-    ["one update button", "up-to-date", 6],
+-    ["the manual update notice and Update everything", "manual", 7],
++    ["one update button", "up-to-date", 7],
++    ["the manual update notice and Update everything", "manual", 8],
+   ] as const)("keeps every button inside with %s", async (_, status, count) => {
+     await page.viewport(1280, 800);
+     setup({ ...nightlyUpdate([]), status }, { hasUpdates: true });
+@@ -230,6 +230,7 @@ describe("SidebarChromeFooter at the narrowest sidebar", () => {
+       </SidebarProvider>,
+     );
+     const last = screen.getByRole("button", { name: "Update everything" });
++    await expect.element(screen.getByRole("button", { name: "Agent map" })).toBeVisible();
+     await expect.element(last).toBeVisible();
+     const footer = last.element().closest('[data-sidebar="footer"]')!;
+     expect(footer.querySelectorAll("button")).toHaveLength(count);
+diff --git a/apps/web/src/components/sidebar/mainAppLocation.ts b/apps/web/src/components/sidebar/mainAppLocation.ts
+index 18400e3610..1c5fa77ac7 100644
+--- a/apps/web/src/components/sidebar/mainAppLocation.ts
++++ b/apps/web/src/components/sidebar/mainAppLocation.ts
+@@ -17,7 +17,7 @@ export function isAppModalPage(pathname: string) {
+ export function isSidebarUtilityPage(pathname: string) {
+   return (
+     pathname.startsWith("/projects/") ||
+-    /^\/(pull-requests|issues|workflows|wrapped)\/?$/.test(pathname)
++    /^\/(pull-requests|issues|workflows|wrapped|agents)\/?$/.test(pathname)
+   );
+ }
+
 diff --git a/apps/web/src/components/ui/standalone-page.tsx b/apps/web/src/components/ui/standalone-page.tsx
 index 987c4c09a9..bb1e2217c0 100644
 --- a/apps/web/src/components/ui/standalone-page.tsx
@@ -332,15 +1390,15 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 6e23e9bbe1..1b8317dc31 100644
+index ead24dd3e0..37f3adc28a 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -25314,5 +25314,57 @@
-   "db7510b9fd01d062": "Переопределения",
-   "4b0d04596075e4c8": "Все репозитории используют аккаунт по умолчанию. Добавьте переопределение, чтобы использовать другой вход для владельца или репозитория.",
-   "1c62629150f90c20": "Все репозитории этого владельца",
--  "d474542c17ada902": "Добавить переопределение"
-+  "d474542c17ada902": "Добавить переопределение",
+@@ -13883,5 +13883,61 @@
+   "bb1270b2126e33f3": ["В средах: ", ["count"]],
+   "7411bdeb7cecff5d": ["Выйти на всех остальных клиентах в ", ["environment"], "?"],
+   "a3ba97233cdeb61c": ["Выйти на всех остальных клиентах в средах (", ["count"], ")?"],
+-  "5effc6199cade99e": ["Связи с других компьютеров перестанут работать: ", ["machines"], "."]
++  "5effc6199cade99e": ["Связи с других компьютеров перестанут работать: ", ["machines"], "."],
 +  "7491debb70b0b4b8": "Открыть карту агентов",
 +  "7ee522c988b6e9e3": ["Субагентов: ", { "i": 1, "v": "v" }],
 +  "6214ca69eb70040d": "Без дела",
@@ -392,13 +1450,149 @@ index 6e23e9bbe1..1b8317dc31 100644
 +  "6706ff0a03a680bd": "Доска",
 +  "c04bf81e28e3ce0a": "Ведущему нужно твоё разрешение.",
 +  "02f7c9933ec77c1e": ["Нужно твоё разрешение: ", { "i": 1, "v": "v" }, "."],
-+  "4daed62b6d780a8b": "Пока пусто. Здесь будет видно, кто кому что написал."
++  "4daed62b6d780a8b": "Пока пусто. Здесь будет видно, кто кому что написал.",
++  "5484a832087a5520": "По ценам API. С подпиской ты это не платишь: так видно, сколько уходит из твоих лимитов.",
++  "85cae4ca6ab7156d": ["Осталось всего ", { "i": 1, "v": "v" }, "% лимита. Команда может не успеть."],
++  "caa5fd49931e40e9": ["Сброс ", { "i": 1, "v": "v" }, "."],
++  "8aa242149b4c4371": "Отдельные чаты"
  }
+diff --git a/apps/web/src/index.css b/apps/web/src/index.css
+index 318598b516..d078905106 100644
+--- a/apps/web/src/index.css
++++ b/apps/web/src/index.css
+@@ -2800,6 +2800,83 @@ code {
+   }
+ }
+
++/* A project's card in the sidebar. The list stays flat for drag and drop, so each row paints its
++   own slice and covers the 1px gap above it. The end hangs below the last row and the next card's
++   gap makes room for it, so a row has one height wherever it sits in a card. */
++.sidebar-card {
++  --sidebar-card-fill: 13%;
++  --sidebar-card-line: 20%;
++  position: relative;
++  isolation: isolate;
++  padding-inline: 0.375rem;
++}
++
++.sidebar-card-loose {
++  --sidebar-card-fill: 8%;
++  --sidebar-card-line: 16%;
++}
++
++.sidebar-card::before {
++  content: "";
++  position: absolute;
++  inset: -1px 0 calc(-1 * var(--sidebar-card-slot, 0px));
++  z-index: -1;
++  pointer-events: none;
++  border: 0 solid
++    color-mix(in srgb, var(--sidebar-card-color) var(--sidebar-card-line), transparent);
++  border-inline-width: 1px;
++  background: color-mix(in srgb, var(--sidebar-card-color) var(--sidebar-card-fill), transparent);
++}
++
++.sidebar-card-top::before {
++  top: -0.375rem;
++  border-top-width: 1px;
++  border-start-start-radius: 0.8125rem;
++  border-start-end-radius: 0.8125rem;
++}
++
++.sidebar-card-gap {
++  padding-top: 1.25rem;
++}
++
++.sidebar-card-gap::before {
++  top: 0.875rem;
++}
++
++.sidebar-card-bottom::before {
++  bottom: calc(-0.375rem - var(--sidebar-card-slot, 0px));
++  border-bottom-width: 1px;
++  border-end-start-radius: 0.8125rem;
++  border-end-end-radius: 0.8125rem;
++}
++
++/* The slot opens in step with the rows that dnd-kit slides out of its way. */
++.sidebar-cards-sorting > .sidebar-card::before {
++  transition: bottom 200ms ease;
++}
++
++/* Keeps a shelf clear of the card above it when a long list leaves no room between them. */
++.sidebar-card:has(+ .sidebar-shelf-header) {
++  margin-bottom: 0.5rem;
++}
++
++.sidebar-card-bare::before {
++  content: none;
++}
++
++/* A dragged card passes over other rows, so it is opaque. */
++.sidebar-card-lifted::before {
++  background: color-mix(
++    in srgb,
++    var(--sidebar-card-color) var(--sidebar-card-fill),
++    var(--sidebar)
++  );
++}
++
++.sidebar-card-icon {
++  background: color-mix(in srgb, var(--sidebar-card-color) 28%, transparent);
++}
++
+ /* Let the sortable rows open label clearance before painting the dividers.
+    This runs once per pickup; rows retain dnd-kit's normal 200ms transitions. */
+ .sidebar-drag-boundary-label {
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index 81e5477c9f..b9d12db0eb 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -335,8 +335,9 @@ const EMPTY_THREAD_STATE: ThreadRightPanelState = {
+   surfaces: [],
+ };
+
++/** The details card stays closed until the user opens it in that thread. */
+ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
+-  inlineOpen: true,
++  inlineOpen: false,
+   popoverOpen: false,
+ };
+
+@@ -558,7 +559,7 @@ const updateThreadPanelVisibilityMap = (
+ ): Record<string, ThreadPanelVisibility> => {
+   const current = byThreadKey[threadKey] ?? DEFAULT_THREAD_PANEL_VISIBILITY;
+   const next = updater(current);
+-  if (next.inlineOpen && !next.popoverOpen) {
++  if (!next.inlineOpen && !next.popoverOpen) {
+     if (!(threadKey in byThreadKey)) return byThreadKey;
+     const { [threadKey]: _removed, ...rest } = byThreadKey;
+     return rest;
+@@ -1042,8 +1043,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
+             persistedState.threadPanelVisibilityByThreadKey as Record<string, unknown>,
+           ).flatMap(([threadKey, value]) => {
+             if (!value || typeof value !== "object" || !("inlineOpen" in value)) return [];
+-            return value.inlineOpen === false
+-              ? [[threadKey, { inlineOpen: false, popoverOpen: false }]]
++            return value.inlineOpen === true
++              ? [[threadKey, { inlineOpen: true, popoverOpen: false }]]
+               : [];
+           }),
+         )
+@@ -1845,7 +1846,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
+         threadPanelVisibilityByThreadKey: Object.fromEntries(
+           Object.entries(state.threadPanelVisibilityByThreadKey).flatMap(
+             ([threadKey, visibility]) =>
+-              visibility.inlineOpen ? [] : [[threadKey, { inlineOpen: false, popoverOpen: false }]],
++              visibility.inlineOpen ? [[threadKey, { inlineOpen: true, popoverOpen: false }]] : [],
+           ),
+         ),
+         terminalObservationsByThreadKey: Object.fromEntries(
 diff --git a/apps/web/src/routeTree.gen.ts b/apps/web/src/routeTree.gen.ts
-index adae0ab091..d4fa5fc3dc 100644
+index b4dea8ca07..180a6a9c56 100644
 --- a/apps/web/src/routeTree.gen.ts
 +++ b/apps/web/src/routeTree.gen.ts
-@@ -24,6 +24,7 @@ import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
+@@ -25,6 +25,7 @@ import { Route as ChatSettingsRouteImport } from './routes/_chat.settings'
  import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
  import { Route as ChatNewRouteImport } from './routes/_chat.new'
  import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
@@ -406,7 +1600,7 @@ index adae0ab091..d4fa5fc3dc 100644
  import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
  import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
  import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
-@@ -131,6 +132,11 @@ const ChatIssuesRoute = ChatIssuesRouteImport.update({
+@@ -137,6 +138,11 @@ const ChatIssuesRoute = ChatIssuesRouteImport.update({
    path: '/issues',
    getParentRoute: () => ChatRoute,
  } as any)
@@ -418,55 +1612,55 @@ index adae0ab091..d4fa5fc3dc 100644
  const ThreadsEnvironmentIdThreadIdRoute =
    ThreadsEnvironmentIdThreadIdRouteImport.update({
      id: '/threads/$environmentId/$threadId',
-@@ -309,6 +315,7 @@ export interface FileRoutesByFullPath {
-   '/guest': typeof GuestRoute
+@@ -316,6 +322,7 @@ export interface FileRoutesByFullPath {
    '/pair': typeof PairRoute
    '/welcome': typeof WelcomeRoute
+   '/wrapped': typeof WrappedRoute
 +  '/agents': typeof ChatAgentsRoute
    '/issues': typeof ChatIssuesRoute
    '/new': typeof ChatNewRoute
    '/pull-requests': typeof ChatPullRequestsRoute
-@@ -356,6 +363,7 @@ export interface FileRoutesByTo {
-   '/guest': typeof GuestRoute
+@@ -364,6 +371,7 @@ export interface FileRoutesByTo {
    '/pair': typeof PairRoute
    '/welcome': typeof WelcomeRoute
+   '/wrapped': typeof WrappedRoute
 +  '/agents': typeof ChatAgentsRoute
    '/issues': typeof ChatIssuesRoute
    '/new': typeof ChatNewRoute
    '/pull-requests': typeof ChatPullRequestsRoute
-@@ -406,6 +414,7 @@ export interface FileRoutesById {
-   '/guest': typeof GuestRoute
+@@ -415,6 +423,7 @@ export interface FileRoutesById {
    '/pair': typeof PairRoute
    '/welcome': typeof WelcomeRoute
+   '/wrapped': typeof WrappedRoute
 +  '/_chat/agents': typeof ChatAgentsRoute
    '/_chat/issues': typeof ChatIssuesRoute
    '/_chat/new': typeof ChatNewRoute
    '/_chat/pull-requests': typeof ChatPullRequestsRoute
-@@ -457,6 +466,7 @@ export interface FileRouteTypes {
-     | '/guest'
+@@ -467,6 +476,7 @@ export interface FileRouteTypes {
      | '/pair'
      | '/welcome'
+     | '/wrapped'
 +    | '/agents'
      | '/issues'
      | '/new'
      | '/pull-requests'
-@@ -504,6 +514,7 @@ export interface FileRouteTypes {
-     | '/guest'
+@@ -515,6 +525,7 @@ export interface FileRouteTypes {
      | '/pair'
      | '/welcome'
+     | '/wrapped'
 +    | '/agents'
      | '/issues'
      | '/new'
      | '/pull-requests'
-@@ -553,6 +564,7 @@ export interface FileRouteTypes {
-     | '/guest'
+@@ -565,6 +576,7 @@ export interface FileRouteTypes {
      | '/pair'
      | '/welcome'
+     | '/wrapped'
 +    | '/_chat/agents'
      | '/_chat/issues'
      | '/_chat/new'
      | '/_chat/pull-requests'
-@@ -714,6 +726,13 @@ declare module '@tanstack/react-router' {
+@@ -734,6 +746,13 @@ declare module '@tanstack/react-router' {
        preLoaderRoute: typeof ChatIssuesRouteImport
        parentRoute: typeof ChatRoute
      }
@@ -480,36 +1674,36 @@ index adae0ab091..d4fa5fc3dc 100644
      '/threads/$environmentId/$threadId': {
        id: '/threads/$environmentId/$threadId'
        path: '/threads/$environmentId/$threadId'
-@@ -1008,6 +1027,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
+@@ -1028,6 +1047,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
  )
- 
+
  interface ChatRouteChildren {
 +  ChatAgentsRoute: typeof ChatAgentsRoute
    ChatIssuesRoute: typeof ChatIssuesRoute
    ChatNewRoute: typeof ChatNewRoute
    ChatPullRequestsRoute: typeof ChatPullRequestsRoute
-@@ -1021,6 +1041,7 @@ interface ChatRouteChildren {
+@@ -1041,6 +1061,7 @@ interface ChatRouteChildren {
  }
- 
+
  const ChatRouteChildren: ChatRouteChildren = {
 +  ChatAgentsRoute: ChatAgentsRoute,
    ChatIssuesRoute: ChatIssuesRoute,
    ChatNewRoute: ChatNewRoute,
    ChatPullRequestsRoute: ChatPullRequestsRoute,
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 04c47e1b22..9dd9494932 100644
+index 94835a3604..45cd150557 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
-@@ -20,7 +20,6 @@ import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses
+@@ -21,7 +21,6 @@ import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses
  import { desktopFrontendPlugin } from "./vite/desktopFrontend";
  import { tailwindPlugins } from "./vite/tailwind";
  import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 -import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
- 
+
  const repoEnv = loadRepoEnv();
  Object.assign(process.env, repoEnv);
-@@ -380,23 +379,11 @@ function bundledDevStableNamesPlugin(): Plugin {
- 
+@@ -381,23 +380,11 @@ function bundledDevStableNamesPlugin(): Plugin {
+
  // Stamps index.html's title with the name branding.ts resolves once the app
  // loads, so a tab opens on the right channel instead of flashing another's.
 -// Desktop swaps in its injected branding from an inline script in index.html.
@@ -533,4 +1727,194 @@ index 04c47e1b22..9dd9494932 100644
 +    transformIndexHtml: (html) => html.replace(/<title>[^<]*<\/title>/, "<title>Copse</title>"),
    };
  }
- 
+
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index 7d9d8f17d9..cb86819f57 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -889,7 +889,7 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
+
+ // Servers without native resume dispatch command.text verbatim; newer ones clear
+ // it when manualContinuationOfRunId is set.
+-const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
++export const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
+
+ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
+   input: StartThreadTurnInput,
+diff --git a/packages/client-runtime/src/state/threadExecution.test.ts b/packages/client-runtime/src/state/threadExecution.test.ts
+index a808473349..4f2964b73a 100644
+--- a/packages/client-runtime/src/state/threadExecution.test.ts
++++ b/packages/client-runtime/src/state/threadExecution.test.ts
+@@ -25,6 +25,7 @@ import { describe, expect, it } from "vite-plus/test";
+ import { v2Projection } from "./orchestrationV2TestFixtures.ts";
+ import {
+   canResumeThread,
++  deriveLimitStopBehindNotices,
+   deriveLatestThreadRun,
+   deriveResumableRunId,
+   deriveThreadActivityRun,
+@@ -712,3 +713,97 @@ describe("usageLimitNoticeResetAt", () => {
+     ).toBe(expected);
+   });
+ });
++
++describe("deriveLimitStopBehindNotices", () => {
++  const at = (minute: number) => DateTime.makeUnsafe(`2026-07-28T10:0${minute}:00.000Z`);
++  const limited = {
++    ...run("limited", 1, "failed"),
++    rootNodeId: NodeId.make("root"),
++    completedAt: at(1),
++  };
++  const notice = { ...run("notice", 2, "completed"), completedAt: at(2) };
++  const base = {
++    threadId: v2Projection.thread.id,
++    nodeId: limited.rootNodeId,
++    providerThreadId: null,
++    providerTurnId: null,
++    nativeItemRef: null,
++    parentItemId: null,
++    ordinal: 1,
++    title: null,
++    startedAt: now,
++    completedAt: now,
++    updatedAt: now,
++  };
++  const limitError = {
++    ...base,
++    id: TurnItemId.make("limit-error"),
++    runId: limited.id,
++    type: "error" as const,
++    status: "failed" as const,
++    failure: {
++      class: "usage_limit" as const,
++      message: "Plan limit reached",
++      code: "api_error_429",
++      retryable: true,
++      resetAt: "2026-07-28T11:00:00.000Z",
++    },
++  };
++  const notified = (target: typeof notice) => ({
++    ...base,
++    id: TurnItemId.make(`notified-${target.id}`),
++    runId: target.id,
++    type: "notification" as const,
++    status: "completed" as const,
++    source: { kind: "command" as const },
++    outcome: "failed" as const,
++    summary: "1 command failed",
++  });
++
++  it("finds the limited run behind background notices", () => {
++    const second = { ...run("notice-2", 3, "completed"), completedAt: at(3) };
++    const projection = {
++      ...v2Projection,
++      runs: [limited, notice, second, run("queued", 4, "queued")],
++      turnItems: [limitError, notified(notice), notified(second)],
++    };
++
++    expect(deriveResumableRunId(projection, deriveThreadRuntime(projection))).toBeNull();
++    expect(deriveLimitStopBehindNotices(projection)).toEqual({
++      runId: limited.id,
++      resetAt: "2026-07-28T11:00:00.000Z",
++      errorCode: "api_error_429",
++      stoppedAt: "2026-07-28T10:01:00.000Z",
++    });
++  });
++
++  it("leaves a limited run that is still the latest to the server's own resume", () => {
++    expect(
++      deriveLimitStopBehindNotices({ ...v2Projection, runs: [limited], turnItems: [limitError] }),
++    ).toBeNull();
++  });
++
++  it("is over once a later run did any work", () => {
++    const worked = {
++      ...base,
++      id: TurnItemId.make("worked"),
++      runId: notice.id,
++      type: "reasoning" as const,
++      status: "completed" as const,
++      text: "Reading the results.",
++      streaming: false,
++    };
++    const turnItems = [limitError, notified(notice), worked];
++
++    expect(
++      deriveLimitStopBehindNotices({ ...v2Projection, runs: [limited, notice], turnItems }),
++    ).toBeNull();
++    expect(
++      deriveLimitStopBehindNotices({
++        ...v2Projection,
++        runs: [limited, notice, { ...run("next", 3, "running") }],
++        turnItems: [limitError, notified(notice)],
++      }),
++    ).toBeNull();
++  });
++});
+diff --git a/packages/client-runtime/src/state/threadExecution.ts b/packages/client-runtime/src/state/threadExecution.ts
+index 11e979607a..e850ab0ea8 100644
+--- a/packages/client-runtime/src/state/threadExecution.ts
++++ b/packages/client-runtime/src/state/threadExecution.ts
+@@ -3,6 +3,7 @@ import {
+   latestRootProviderFailure,
+   latestRootProviderFailureItem,
+   latestUnheldRun,
++  runRanAfter,
+   threadErrorSummary,
+   usageLimitRunPresentedAsLatest,
+   usageLimitNoticeResetAt,
+@@ -484,6 +485,54 @@ export function deriveResumableRunId(
+   return run.id;
+ }
+
++export interface LimitStopBehindNotices {
++  readonly runId: RunId;
++  readonly resetAt: string | null;
++  readonly errorCode: string | null;
++  readonly stoppedAt: string | null;
++}
++
++/**
++ * The usage-limited run a thread still stands at when later runs only delivered background
++ * notices, such as a command finishing. The server resumes its latest run only, so work stopped
++ * here goes on with an ordinary message.
++ */
++export function deriveLimitStopBehindNotices(
++  projection: Pick<ThreadStructure, "runs" | "turnItems">,
++): LimitStopBehindNotices | null {
++  let runs = projection.runs;
++  let run = latestExecutedRun(runs);
++  let behindNotices = false;
++  while (run?.status === "completed" && deliveredNoticesOnly(run.id, projection.turnItems)) {
++    const notice = run;
++    behindNotices = true;
++    runs = runs.filter((candidate) => runRanAfter(notice, candidate));
++    run = latestExecutedRun(runs);
++  }
++  if (!behindNotices) return null;
++  const failure = latestRootProviderFailure(run, projection.turnItems);
++  if (run === null || failure?.class !== "usage_limit") return null;
++  return {
++    runId: run.id,
++    resetAt: failure.resetAt ?? null,
++    errorCode: failure.code ?? null,
++    stoppedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
++  };
++}
++
++function deliveredNoticesOnly(
++  runId: RunId,
++  turnItems: ReadonlyArray<ThreadStructureTurnItem>,
++): boolean {
++  let noticed = false;
++  for (const item of turnItems) {
++    if (item.runId !== runId || item.type === "checkpoint") continue;
++    if (item.type !== "notification") return false;
++    noticed = true;
++  }
++  return noticed;
++}
++
+ function runProviderSession(
+   projection: Pick<ThreadStructure, "providerThreads" | "providerSessions">,
+   run: ThreadStructure["runs"][number],

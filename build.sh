@@ -18,7 +18,9 @@ cp -R "$root/overlay/." .
 git apply "$root/patches/hooks.patch"
 npx -y "$(node -p 'require("./package.json").packageManager.split("+")[0]')" install --frozen-lockfile \
   --filter '@t3tools/web...' --filter '@t3tools/monorepo'
-cd apps/web
+cd packages/client-runtime
+../../node_modules/.bin/vp test run src/state/threadExecution.test.ts
+cd ../../apps/web
 ../../node_modules/.bin/vp test run --project unit src/components/agents src/components/sidebar
 ../../node_modules/.bin/vp build
 rm -rf "$root/dist"

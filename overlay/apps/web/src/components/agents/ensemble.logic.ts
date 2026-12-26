@@ -1,17 +1,23 @@
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { promptTitle } from "@t3tools/client-runtime/state/subagentRuntime";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** What the ensemble page reads of the lead's chat and of each agent's chat. */
 export type EnsembleChat = Pick<
   ThreadStructure,
-  "messages" | "subagents" | "runs" | "runtimeRequests" | "turnItems" | "checkpoints"
+  | "messages"
+  | "subagents"
+  | "runs"
+  | "runtimeRequests"
+  | "turnItems"
+  | "checkpoints"
+  | "providerTurns"
 >;
 export type EnsembleTask = OrchestrationV2Subagent;
 
