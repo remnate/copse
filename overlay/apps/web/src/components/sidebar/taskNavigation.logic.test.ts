@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../../test-fixtures";
 import {
   currentTask,
+  isSingleChat,
   resumeTask,
   selectableTaskRows,
   taskProjects,
@@ -64,6 +65,9 @@ describe("taskProjects", () => {
     const projects = taskProjects([lead, fork], [nested, child, fork, delegated, lead]);
     const task = currentTask(projects, taskThreadKey(lead));
     expect(task?.threads).toHaveLength(4);
+    // A parent that has children stays in place and must not acquire a second title row.
+    expect(isSingleChat(task!)).toBe(true);
+    expect(selectableTaskRows(task!, null)).toEqual([lead]);
     expect(currentTask(projects, taskThreadKey(nested))).toBe(task);
     expect(currentTask(projects, taskThreadKey(delegated))).toBe(task);
     expect(currentTask(projects, taskThreadKey(fork))?.threads).toEqual([fork]);

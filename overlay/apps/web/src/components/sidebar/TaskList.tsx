@@ -12,12 +12,13 @@ import {
   ListTreeIcon,
   Rows3Icon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { textDirection } from "../../textDirection";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { readThreadVisits } from "../recentThreads/recentThreadVisitsStore";
+import { TaskSplitMenu } from "./TaskControls";
 import { TaskStatus } from "./TaskStatus";
 import {
   resumeTask,
@@ -81,7 +82,12 @@ export function TaskList({
   focused: boolean;
   onOpen: (thread: Thread) => void;
   onNewThread: (thread: Thread) => void;
-  renderRow: (thread: Thread, child: boolean, parent: string) => ReactNode;
+  renderRow: (
+    thread: Thread,
+    child: boolean,
+    parent: string,
+    related?: readonly Thread[],
+  ) => ReactNode;
 }) {
   const gt = useGT();
   const visits = useTaskVisits();
@@ -121,6 +127,9 @@ export function TaskList({
                   {tasks.length}
                 </span>
               </button>
+              {current && openKey && tasks.includes(current) && !closed ? (
+                <TaskSplitMenu task={current} openKey={openKey} />
+              ) : null}
               {project && project.archivedAt == null && !project.isScratch ? (
                 <SharedTooltipTrigger
                   label={gt`New thread`}
@@ -143,9 +152,25 @@ export function TaskList({
                 {tasks.map((task) => {
                   const selected = task === current;
                   const lead = task.roots[0]!;
-                  if (isSingleChat(task)) return renderRow(lead, false, "task-project:" + key);
+                  const children = task.threads.slice(task.roots.length);
+                  const single = isSingleChat(task);
+                  const nested =
+                    selected && children.length > 0 ? (
+                      <ChildChats
+                        parent={single ? taskThreadKey(lead) : "task:" + task.key}
+                        threads={children}
+                        openKey={openKey}
+                        onOpen={onOpen}
+                      />
+                    ) : null;
+                  if (single)
+                    return (
+                      <Fragment key={task.key}>
+                        {renderRow(lead, false, "task-project:" + key, task.threads)}
+                        {nested}
+                      </Fragment>
+                    );
                   const title = task.title.trim() || gt`Untitled thread`;
-                  const roots = new Set(task.roots);
                   return (
                     <li
                       key={task.key}
@@ -182,7 +207,7 @@ export function TaskList({
                           ) : null}
                           <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-sidebar-muted-foreground tabular-nums">
                             <MessagesSquareIcon aria-hidden className="size-3" />
-                            {task.threads.length}
+                            {task.roots.length}
                           </span>
                         </span>
                         {task.branch ? (
@@ -196,32 +221,10 @@ export function TaskList({
                       </button>
                       {selected ? (
                         <ul className="mx-1 mb-1 ms-4 flex min-w-0 flex-col gap-px border-s border-sidebar-foreground/15 ps-1">
-                          {task.threads.map((t) => {
-                            if (roots.has(t)) return renderRow(t, true, "task:" + task.key);
-                            const id = taskThreadKey(t);
-                            return (
-                              <li key={id} className="min-w-0 list-none">
-                                <button
-                                  type="button"
-                                  className={cn(
-                                    button,
-                                    "h-8 text-xs text-sidebar-muted-foreground",
-                                    openKey === id &&
-                                      "bg-sidebar-row-active font-medium text-sidebar-foreground",
-                                  )}
-                                  data-sidebar-row={id}
-                                  data-sidebar-parent={"task:" + task.key}
-                                  aria-current={openKey === id ? "page" : undefined}
-                                  onClick={() => onOpen(t)}
-                                >
-                                  <TaskStatus threads={[t]} />
-                                  <span className="truncate" dir={textDirection(t.title)}>
-                                    {t.title || gt`Untitled thread`}
-                                  </span>
-                                </button>
-                              </li>
-                            );
-                          })}
+                          {task.threads
+                            .slice(0, task.roots.length)
+                            .map((t) => renderRow(t, true, "task:" + task.key))}
+                          {nested}
                         </ul>
                       ) : null}
                     </li>
@@ -233,5 +236,77 @@ export function TaskList({
         );
       })}
     </>
+  );
+}
+
+/** Keep secondary chats out of the task list until requested. Following a direct
+ * link still shows the current child without expanding all its siblings. */
+function ChildChats({
+  threads,
+  parent,
+  openKey,
+  onOpen,
+}: {
+  threads: readonly Thread[];
+  parent: string;
+  openKey: string | null;
+  onOpen: (thread: Thread) => void;
+}) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const selected = threads.find((t) => taskThreadKey(t) === openKey);
+  const visible = expanded ? threads : selected ? [selected] : [];
+  const id = "children:" + parent;
+  const hasSideChats = threads.some((t) => t.lineage.sideChat);
+  const label = !hasSideChats
+    ? gt`Subagents`
+    : threads.every((t) => t.lineage.sideChat)
+      ? gt`Side chats`
+      : gt`Subagents and side chats`;
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <li data-task-children="" className="ms-3 min-w-0 list-none">
+      <button
+        data-sidebar-row={id}
+        data-sidebar-parent={parent}
+        type="button"
+        className={cn(button, "h-7 text-xs text-sidebar-muted-foreground")}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <Chevron aria-hidden className="size-3 shrink-0" />
+        <span className="truncate">{label}</span>
+        <span className="tabular-nums">{threads.length}</span>
+        <TaskStatus threads={threads} />
+      </button>
+      {visible.length > 0 ? (
+        <ul className="ms-2 border-s border-sidebar-foreground/15 ps-1">
+          {visible.map((t) => {
+            const key = taskThreadKey(t);
+            return (
+              <li key={key} className="min-w-0 list-none">
+                <button
+                  type="button"
+                  className={cn(
+                    button,
+                    "h-8 text-xs text-sidebar-muted-foreground",
+                    openKey === key && "bg-sidebar-row-active font-medium text-sidebar-foreground",
+                  )}
+                  data-sidebar-row={key}
+                  data-sidebar-parent={id}
+                  aria-current={openKey === key ? "page" : undefined}
+                  onClick={() => onOpen(t)}
+                >
+                  <TaskStatus threads={[t]} />
+                  <span className="truncate" dir={textDirection(t.title)}>
+                    {t.title || gt`Untitled thread`}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </li>
   );
 }

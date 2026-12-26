@@ -76,18 +76,10 @@ index 2857c743ab..a9f41469c5 100644
  export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
  // Redirects to the App Store or Google Play to match the phone that opens it.
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index c2dc3f3c38..307390af8c 100644
+index c2dc3f3c38..dcb6222aea 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -399,6 +399,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
- import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
- import { resolveScrollToEndClearance } from "./composerFooterLayout";
- import { ChatHeader } from "./chat/ChatHeader";
-+import { TaskTabs } from "./sidebar/TaskTabs";
- import { useSideChat } from "./chat/useSideChat";
- import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
- import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
-@@ -498,6 +499,7 @@ import {
+@@ -498,6 +498,7 @@ import {
  } from "./chat/useSystemComposerBanners";
  import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransition";
  import { useLocalDispatchState } from "./chat/useLocalDispatchState";
@@ -95,7 +87,7 @@ index c2dc3f3c38..307390af8c 100644
  import { draftFanoutSelectionsAtom, draftSendState } from "./chat/chatViewSend";
  import {
    isCompactCommandMessage,
-@@ -1146,9 +1148,16 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1146,9 +1147,16 @@ export default function ChatView(props: ChatViewProps) {
      serverProjection?.runs.some((run) => run.status === "queued" && run.queueHeld === true) ===
        true;
    const resumableRunId = isServerThread ? (serverRunState?.resumableRunId ?? null) : null;
@@ -113,7 +105,7 @@ index c2dc3f3c38..307390af8c 100644
    // Workflow threads open with a script; their replacement plan lives on the parent's coordinator row.
    const workflowOpeningParentId =
      serverProjection === null
-@@ -1653,7 +1662,7 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1653,7 +1661,7 @@ export default function ChatView(props: ChatViewProps) {
          return environment ? [environment] : [];
        })
      : EMPTY_AUTO_UPDATE_ENVIRONMENTS;
@@ -122,7 +114,7 @@ index c2dc3f3c38..307390af8c 100644
      activeEnvironment,
      activeEnvironmentUnavailable,
      activeEnvironmentUnavailableState,
-@@ -1793,6 +1802,22 @@ export default function ChatView(props: ChatViewProps) {
+@@ -1793,6 +1801,22 @@ export default function ChatView(props: ChatViewProps) {
    const latestServerUserItem = serverConversationRows.findLast(
      (row) => row.item.type === "user_message",
    )?.item;
@@ -145,7 +137,7 @@ index c2dc3f3c38..307390af8c 100644
    const compactRequestIsActive =
      (isSendBusy &&
        optimisticCompactionMessage !== undefined &&
-@@ -3183,6 +3208,27 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3183,6 +3207,27 @@ export default function ChatView(props: ChatViewProps) {
      );
      return item ? [item] : [];
    });
@@ -173,7 +165,7 @@ index c2dc3f3c38..307390af8c 100644
    const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
      limitRecoveryRun !== null && activeThreadShell !== null
        ? {
-@@ -3207,7 +3253,21 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3207,7 +3252,21 @@ export default function ChatView(props: ChatViewProps) {
              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
            },
          }
@@ -196,7 +188,7 @@ index c2dc3f3c38..307390af8c 100644
      messages,
    );
    const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-@@ -3641,26 +3701,6 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3641,26 +3700,6 @@ export default function ChatView(props: ChatViewProps) {
      setPendingServerThreadStartFromOriginByThreadId,
      scheduleComposerFocus: scheduleComposerFocusStable,
    });
@@ -223,17 +215,7 @@ index c2dc3f3c38..307390af8c 100644
    const { onSend, captureDetachedSend } = useComposerSend({
      environmentId,
      workspaceMissing: missingWorkspace !== null,
-@@ -4262,6 +4302,9 @@ export default function ChatView(props: ChatViewProps) {
-             />
-           </header>
-         )}
-+        {!embedded && !poppedOut && isServerThread && activeThreadRef !== null ? (
-+          <TaskTabs threadRef={activeThreadRef} />
-+        ) : null}
-
-         <div className="relative flex min-h-0 min-w-0 flex-1">
-           <ThreadFindCanvas
-@@ -4356,9 +4399,10 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4356,9 +4395,10 @@ export default function ChatView(props: ChatViewProps) {
                    }
                    activeTurnStartedAt={activeWorkStartedAt}
                    providerStartingLabel={
@@ -422,7 +404,7 @@ index f50ab05194..52e9e81d52 100644
      pinnedOrder,
      activeOrder,
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 51e109708f..101f344f13 100644
+index 51e109708f..716c5cf3b3 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
 @@ -119,6 +119,11 @@ import { readLocalApi } from "../localApi";
@@ -797,7 +779,7 @@ index 51e109708f..101f344f13 100644
                      // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
                      // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
                      // A group drag projects none.
-@@ -4058,33 +4228,58 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4058,39 +4228,66 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                        dragState === null || isContextDrag
                          ? undefined
                          : groupOutlines.get(dragState.activeKey);
@@ -828,6 +810,7 @@ index 51e109708f..101f344f13 100644
                        // The tree row of the project folder this row sits in.
                        folderRow?: string,
 +                      taskRow?: "task" | "member",
++                      related?: readonly EnvironmentThreadShell[],
                      ) => {
                        const threadKey = scopedThreadKey(
                          scopeThreadRef(thread.environmentId, thread.id),
@@ -866,7 +849,14 @@ index 51e109708f..101f344f13 100644
                              renamingThreadKey === threadKey ||
                              !draggableThreadKeys.has(threadKey) ||
                              optimisticDrop !== null
-@@ -4105,6 +4300,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                           }
+                           thread={thread}
+                           variant={rowVariant}
++                          related={related}
+                           lastInGroup={
+                             outline?.collapsed === true || outline?.members.at(-1) === thread
+                           }
+@@ -4105,6 +4302,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                            groupTint={
                              groupTintEnabled ? groupIconColor(outline?.group.icon) : undefined
                            }
@@ -883,7 +873,7 @@ index 51e109708f..101f344f13 100644
                            layout={rowLayout}
                            section={section}
                            navigationParent={
-@@ -4141,7 +4346,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4141,7 +4348,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                : null
                            }
                            wokeAt={threadWokeAt(thread, { now: snoozeNow })}
@@ -892,7 +882,7 @@ index 51e109708f..101f344f13 100644
                            revealRef={routeRowThreadKey === threadKey ? revealActiveRow : undefined}
                            isRouteThread={routeThreadKey === threadKey}
                            readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
-@@ -4205,6 +4410,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4205,6 +4412,40 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                          onFileDropDraft={handleFileDrop}
                        />,
                      ];
@@ -919,12 +909,13 @@ index 51e109708f..101f344f13 100644
 +                          onOpen={(t) =>
 +                            void navigateToThread(scopeThreadRef(t.environmentId, t.id))
 +                          }
-+                          renderRow={(t, child, parent) =>
++                          renderRow={(t, child, parent, related) =>
 +                            renderThreadRow(
 +                              t,
 +                              sectionByThreadKey.get(threadShellKey(t)) ?? "active",
 +                              parent,
 +                              child ? "member" : "task",
++                              related,
 +                            )
 +                          }
 +                        />,
@@ -932,7 +923,7 @@ index 51e109708f..101f344f13 100644
                      for (const item of sidebarListItems) {
                        if (item.kind === "group") {
                          const outline = groupOutlines.get(item.key);
-@@ -4215,6 +4453,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4215,6 +4456,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                              key={outline.id}
                              outline={outline}
                              tint={groupTintEnabled ? groupIconColor(outline.group.icon) : undefined}
@@ -945,7 +936,7 @@ index 51e109708f..101f344f13 100644
                              canEdit={canOperateThreads(outline.members)}
                              canSettle={canOperateThreads(outline.members, true)}
                              canPin={
-@@ -4376,6 +4620,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4376,6 +4623,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                              />,
                            );
                            break;
@@ -961,7 +952,7 @@ index 51e109708f..101f344f13 100644
                          case "active-placeholder":
                            items.push(
                              <SidebarSectionPlaceholder
-@@ -4465,7 +4718,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4465,7 +4721,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                      }
                      return items;
                    })()}
@@ -970,7 +961,7 @@ index 51e109708f..101f344f13 100644
                      <li className="list-none">
                        <button
                          type="button"
-@@ -4507,6 +4760,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4507,6 +4763,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
            ) : null}
          </SidebarGroup>
        </SidebarContent>
@@ -1007,21 +998,23 @@ index 568e13e759..440225e41d 100644
    const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
    const unlistedParentKey =
 diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
-index 5bbb6fe4c3..f14efa4180 100644
+index 5bbb6fe4c3..2e7c9d8591 100644
 --- a/apps/web/src/components/chat/ChatHeader.tsx
 +++ b/apps/web/src/components/chat/ChatHeader.tsx
-@@ -51,6 +51,7 @@ import { observeResize } from "~/lib/observeResize";
+@@ -51,6 +51,8 @@ import { observeResize } from "~/lib/observeResize";
  import { cn } from "~/lib/utils";
  import { textDirection } from "~/textDirection";
  import { useClientSettings } from "../../hooks/useSettings";
++import { TaskControls } from "../sidebar/TaskControls";
 +import { EnsembleLink } from "../agents/EnsembleLink";
  import { GuestShareIndicator } from "./GuestShareControls";
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-@@ -486,6 +487,7 @@ export const ChatHeader = memo(function ChatHeader({
+@@ -486,6 +488,8 @@ export const ChatHeader = memo(function ChatHeader({
            ) : null}
          </WorkspaceBreadcrumbItem>
        </WorkspaceBreadcrumb>
++      {isServerThread && onNewThreadInProject ? <TaskControls threadRef={activeThreadRef} /> : null}
 +      {isServerThread ? <EnsembleLink threadRef={activeThreadRef} /> : null}
        {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
      </div>
@@ -1606,7 +1599,7 @@ index 71e24284b1..162884f519 100644
          <SidebarHeaderIconButton
            label={gt`New thread`}
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index c0100efffe..2ab80bcca4 100644
+index c0100efffe..77885c2d54 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 @@ -172,6 +172,9 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -1631,7 +1624,12 @@ index c0100efffe..2ab80bcca4 100644
      transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
      isDragging: isDragging && !contextDrag,
    };
-@@ -880,7 +886,7 @@ type SidebarThreadRowProps = {
+@@ -876,11 +882,12 @@ export function ThreadTopStatusLabel(props: {
+ }
+
+ type SidebarThreadRowProps = {
++  related?: readonly SidebarThreadSummary[] | undefined;
+   thread: SidebarThreadSummary;
    // "folder" is a one-line row inside a boring sidebar project folder;
    // "folder-multiline" adds the card's top and bottom line items under it.
    // "outline" is a row under a thread group.
@@ -1640,7 +1638,7 @@ index c0100efffe..2ab80bcca4 100644
    /** Outline rows: the last row ends the group's connector line. */
    lastInGroup?: boolean | undefined;
    /** The heading of this row's group is being dragged, and the row moves with it. */
-@@ -891,6 +897,12 @@ type SidebarThreadRowProps = {
+@@ -891,6 +898,12 @@ type SidebarThreadRowProps = {
    activeGroup?: boolean | undefined;
    /** Outline rows: the group's color, drawn behind the row. */
    groupTint?: ProjectIconColor | undefined;
@@ -1653,7 +1651,7 @@ index c0100efffe..2ab80bcca4 100644
    layout: SidebarRowLayout;
    navigationParent?: string | undefined;
    /** Read by the list motion, which fades a row that moves into or out of Working. */
-@@ -1405,6 +1417,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1405,6 +1418,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
          "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
          sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
          shouldRecede ? "font-normal" : "font-medium",
@@ -1662,7 +1660,7 @@ index c0100efffe..2ab80bcca4 100644
          isRegeneratingTitle
            ? "relative truncate text-muted-foreground"
            : variant !== "slim"
-@@ -1872,17 +1886,39 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1872,17 +1887,39 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // A growing title is hinted at one line: a card that has not painted yet can be one line short.
    // Summed in px at the 16px default, then set in rem so the card grows with the interface font
    // size like its contents do.
@@ -1705,7 +1703,7 @@ index c0100efffe..2ab80bcca4 100644
      const inFolder = variant === "folder" || multiline;
      // content-visibility clips a box's contents to that box, and an outline row's connector crosses
      // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
-@@ -1897,8 +1933,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1897,8 +1934,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
            ? "[contain-intrinsic-size:auto_--spacing(6)]"
            : "[contain-intrinsic-size:auto_--spacing(9)]",
      );
@@ -1716,7 +1714,7 @@ index c0100efffe..2ab80bcca4 100644
      const controlsTakeRoom = outline && "group-any-hover/sidebar-row:static";
      // The label only steps aside for a control that takes its place.
      const hoverControlRenders =
-@@ -1908,18 +1944,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1908,18 +1945,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      return (
        <li
          data-thread-item={threadKey}
@@ -1742,7 +1740,7 @@ index c0100efffe..2ab80bcca4 100644
              cn(
                "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
                props.lastInGroup && "before:rounded-b-md",
-@@ -1927,7 +1967,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1927,7 +1968,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ),
          )}
        >
@@ -1751,7 +1749,7 @@ index c0100efffe..2ab80bcca4 100644
            // One opacity group: the rail and the branch share pixels where they meet, and two
            // translucent lines add up there. It ends at the row surface.
            <span
-@@ -1954,6 +1994,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1954,6 +1995,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                role="button"
                tabIndex={0}
                data-sidebar-row={threadKey}
@@ -1759,7 +1757,7 @@ index c0100efffe..2ab80bcca4 100644
                data-sidebar-parent={props.navigationParent}
                aria-label={accessibility.label}
                aria-current={accessibility.current}
-@@ -1972,7 +2013,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1972,7 +2014,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    ? "flex flex-col justify-center px-2.5 py-1.5"
                    : "flex h-9 items-center gap-2.5 px-2.5",
                  // Lines titles up with the folder name, past its chevron and icon.
@@ -1773,7 +1771,7 @@ index c0100efffe..2ab80bcca4 100644
                )}
                onClick={handleClick}
                onPointerEnter={intentPrefetch.onPointerEnter}
-@@ -1985,8 +2031,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1985,8 +2032,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
            }
          >
            {/* `contents` keeps one-line rows a single flex row. */}
@@ -1789,12 +1787,12 @@ index c0100efffe..2ab80bcca4 100644
 +            }
 +          >
 +            {inTask ? (
-+              <TaskStatus threads={[thread]} />
++              <TaskStatus threads={props.related ?? [thread]} />
 +            ) : inFolder || !shows("projectIcon") ? null : (
                <span
                  className={cn(
                    "flex shrink-0 items-center transition-opacity",
-@@ -2006,7 +2062,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2006,7 +2063,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              {outline && shows("projectIcon") ? projectFavicon : null}
              {draftIndicator}
              {title}
@@ -1803,7 +1801,7 @@ index c0100efffe..2ab80bcca4 100644
                // The title keeps most of the line: a long machine name truncates first.
                <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
                  {titleLineItems}
-@@ -2057,7 +2113,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2057,7 +2114,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                        <AlarmClockIcon aria-hidden className="size-3" />
                        <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                      </span>
@@ -1812,7 +1810,7 @@ index c0100efffe..2ab80bcca4 100644
                      // Folder rows have no status line, so the status takes the time slot.
                      // Outline rows keep the room for the title and show the icon alone.
                      <span
-@@ -2069,7 +2125,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2069,7 +2126,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                        <TopStatusIcon icon={topStatus.icon} />
                        {outline ? null : topStatus.label}
                      </span>
@@ -1821,7 +1819,7 @@ index c0100efffe..2ab80bcca4 100644
                      <span className="text-xs">
                        <RelativeTimeLabel
                          timestamp={
-@@ -2165,7 +2221,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2165,7 +2222,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              )}
              {props.sweepAction !== null ? dragDestination : null}
            </div>
@@ -1839,7 +1837,7 @@ index c0100efffe..2ab80bcca4 100644
          </ThreadHoverCardTrigger>
        </li>
      );
-@@ -2180,11 +2245,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2180,11 +2246,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
        // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
        // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
        className={cn(
@@ -1859,7 +1857,7 @@ index c0100efffe..2ab80bcca4 100644
      >
        <ThreadHoverCardTrigger
          card={detailsTooltip}
-@@ -2200,7 +2270,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2200,7 +2271,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-current={accessibility.current}
              data-testid="sidebar-row-card"
              aria-busy={isRegeneratingTitle || undefined}
@@ -1869,7 +1867,7 @@ index c0100efffe..2ab80bcca4 100644
              onClick={handleClick}
              onPointerEnter={intentPrefetch.onPointerEnter}
              onPointerLeave={intentPrefetch.onPointerLeave}
-@@ -2215,7 +2286,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2215,7 +2287,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              unstyled contents would overflow a fixed height onto the next card. */}
          <div
            className={cn(

@@ -13,11 +13,11 @@ The screenshot shows replayed demo agents.
 
 ## Find a chat
 
-The desktop app starts in task view. Expand a project and pick a task to return to the chat you last opened there. A task brings together chats in the same group or isolated worktree within a project and their subagents. Unrelated chats on the same branch stay separate.
+The desktop app starts in task view. Expand a project and pick a task to return to the chat you last opened there. A task brings together chats in the same group or isolated worktree within a project. Expand **Subagents** below an open task to see its helpers. A question stays visible on the task even when the helpers are collapsed. Unrelated chats on the same branch stay separate.
 
 - Click the clock beside Search or press **Alt+J** outside a text field to switch chats. Questions come first. Search by title, project, group or branch.
-- Open a tab below the chat header, or use the split button on a second tab to read both chats together.
-- Choose **Focus** to keep only the current task in view. **All tasks** restores the list.
+- Switch chats in the sidebar. To read two at once, use the split button beside the project name and pick a chat.
+- Choose **Focus** in the chat header to keep only the current task in view. **All tasks** restores the list.
 - Use the list button beside Search to switch back to the classic sidebar with drag-and-drop, group management and compact rows. The choice stays on this device.
 
 ## Connection notices
