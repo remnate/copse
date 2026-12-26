@@ -3,8 +3,9 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 import { Clock3Icon, RefreshCwIcon, WifiOffIcon } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useDelayedStatus } from "../../hooks/useDelayedStatus";
+import { Button } from "../ui/button";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 
 // The desktop server can still be connected to the UI when the provider has
@@ -45,13 +46,24 @@ function subscribeToNetwork(notify: () => void) {
 const offlineSnapshot = () => navigator.onLine === false;
 
 type Input = {
+  readonly runKey?: string | null;
+  readonly revision?: string | undefined;
+  readonly onStop?: (() => void) | undefined;
   readonly phase: EnvironmentConnectionPhase | undefined;
   readonly retry: ReturnType<typeof runningProviderRetry>;
   readonly pendingMessageId: string | undefined;
   readonly unreadSteerId: string | undefined;
 };
 
-export function useChatConnectionNotice({ phase, retry, pendingMessageId, unreadSteerId }: Input): {
+export function useChatConnectionNotice({
+  phase,
+  retry,
+  pendingMessageId,
+  unreadSteerId,
+  runKey,
+  revision,
+  onStop,
+}: Input): {
   readonly activity: string | null;
   readonly banner: ComposerBannerStackItem | null;
 } {
@@ -69,7 +81,7 @@ export function useChatConnectionNotice({ phase, retry, pendingMessageId, unread
     pending && (offline || retry || delayed)
       ? pendingMessageId
         ? gt`Waiting for delivery confirmation. Do not resend yet.`
-        : gt`The agent has not read your follow-up yet.`
+        : gt`The agent has not confirmed your follow-up yet.`
       : undefined;
   const unavailable = phase !== undefined && phase !== "connected" && phase !== "available";
   // Preserve the environment's own retry, sign-in and approval actions.
@@ -80,34 +92,67 @@ export function useChatConnectionNotice({ phase, retry, pendingMessageId, unread
         ? gt`Reconnecting to provider (${{ progress: retry.progress }})`
         : gt`Retrying provider (${{ progress: retry.progress }})`
       : null;
+  // The device can come back before the remote model. Only watch the run
+  // that lost its connection, until its next update or a change of thread.
+  const lost = offline || phase === "reconnecting" || retry?.connection === true;
+  const [interrupted, setInterrupted] = useState<{
+    key: string;
+    revision: string | undefined;
+  } | null>(null);
+  if (lost && runKey && (interrupted?.key !== runKey || interrupted.revision !== revision)) {
+    setInterrupted({ key: runKey, revision });
+  } else if (interrupted && (interrupted.key !== runKey || interrupted.revision !== revision)) {
+    setInterrupted(null);
+  }
+  const watching =
+    interrupted !== null && interrupted.key === runKey && interrupted.revision === revision;
+  const watchKey = watching && !offline && !unavailable ? runKey : null;
+  // Reset the key on any progress, bypassing the minimum display time for the Stop action.
+  const stalled = useDelayedStatus(watchKey ?? "", watchKey ? true : null, 15_000);
+  const slowSteer = !!delayed && !!unreadSteerId && !pendingMessageId;
+  const needsRecovery = !offline && !unavailable && !pendingMessageId && (stalled || slowSteer);
+  const stalledLabel =
+    stalled && !delivery && !providerLabel ? gt`No new activity since reconnecting` : null;
   const activity = offline
     ? gt`This device is offline`
     : unavailable
       ? phase === "connecting" || phase === "reconnecting"
         ? gt`Reconnecting`
         : gt`Offline`
-      : providerLabel;
-  if (!offline && !providerLabel && !delivery) return { activity, banner: null };
+      : (providerLabel ??
+        stalledLabel ??
+        (slowSteer ? gt`Waiting for delivery confirmation` : null));
+  if (!offline && !providerLabel && !delivery && !stalledLabel) return { activity, banner: null };
   return {
     activity,
     banner: {
       id: "chat-connection",
-      variant: offline || providerLabel ? "warning" : "info",
+      variant: offline || providerLabel || needsRecovery ? "warning" : "info",
       group: "environment",
       icon: offline ? <WifiOffIcon /> : providerLabel ? <RefreshCwIcon /> : <Clock3Icon />,
       title: offline
         ? gt`This device is offline`
         : (providerLabel ??
+          stalledLabel ??
           (pendingMessageId
             ? gt`Message delivery not confirmed`
-            : gt`Waiting for the agent to read your follow-up`)),
-      description: offline
-        ? (delivery ??
-          providerLabel ??
-          gt`Cloud agents may stop responding until the network returns.`)
-        : providerLabel || pendingMessageId
-          ? delivery
-          : undefined,
+            : gt`Waiting for the agent to confirm your follow-up`)),
+      actions:
+        needsRecovery && onStop ? (
+          <Button size="xs" variant="ghost" onClick={onStop}>{gt`Stop current turn`}</Button>
+        ) : undefined,
+      description:
+        needsRecovery && onStop
+          ? unreadSteerId
+            ? gt`Stopping may cancel your follow-up. Check the chat before sending it again.`
+            : gt`If the agent is stuck, stop this turn before trying again.`
+          : offline
+            ? (delivery ??
+              providerLabel ??
+              gt`Cloud agents may stop responding until the network returns.`)
+            : providerLabel || pendingMessageId
+              ? delivery
+              : undefined,
     },
   };
 }

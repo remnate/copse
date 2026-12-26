@@ -76,7 +76,7 @@ index 2857c743ab..a9f41469c5 100644
  export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
  // Redirects to the App Store or Google Play to match the phone that opens it.
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index c2dc3f3c38..dcb6222aea 100644
+index c2dc3f3c38..59a68ea2d4 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -498,6 +498,7 @@ import {
@@ -114,11 +114,31 @@ index c2dc3f3c38..dcb6222aea 100644
      activeEnvironment,
      activeEnvironmentUnavailable,
      activeEnvironmentUnavailableState,
-@@ -1793,6 +1801,22 @@ export default function ChatView(props: ChatViewProps) {
-   const latestServerUserItem = serverConversationRows.findLast(
-     (row) => row.item.type === "user_message",
-   )?.item;
+@@ -2277,6 +2285,42 @@ export default function ChatView(props: ChatViewProps) {
+     }
+   };
+   const onInterruptStable = useStableCallback(onInterrupt);
++  const activeRunId = activeRuntime?.activeRunId;
++  const recoveryRun =
++    activeRunId != null &&
++    activeRuntime?.status === "running" &&
++    !activeThreadShell?.blockedOnThreadWait &&
++    !isCompacting &&
++    !activePendingApproval &&
++    !activePendingUserInput &&
++    !stopRequestedRunIds.includes(activeRunId)
++      ? activeRunId
++      : null;
 +  const network = useChatConnectionNotice({
++    runKey: recoveryRun === null ? null : JSON.stringify([routeThreadKey, recoveryRun]),
++    revision: activeThreadShell?.updatedAt,
++    onStop:
++      recoveryRun !== null && canInterruptRunningThread && !activeEnvironmentUnavailable
++        ? () => {
++            if (currentRouteThreadKeyRef.current === routeThreadKey)
++              composerRef.current?.requestStop();
++          }
++        : undefined,
 +    phase: activeEnvironment?.connection.phase,
 +    retry: serverRunState?.providerRetry ?? null,
 +    pendingMessageId: optimisticUserMessages[0]?.id,
@@ -134,10 +154,10 @@ index c2dc3f3c38..dcb6222aea 100644
 +  const systemComposerBannerItems = network.banner
 +    ? [network.banner, ...environmentBannerItems]
 +    : environmentBannerItems;
-   const compactRequestIsActive =
-     (isSendBusy &&
-       optimisticCompactionMessage !== undefined &&
-@@ -3183,6 +3207,27 @@ export default function ChatView(props: ChatViewProps) {
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the desktop snapshot event that focuses the composer
+   useEffect(
+     () => (embedded || poppedOut ? undefined : subscribeSnapShotComposerFocus(focusComposerStable)),
+@@ -3183,6 +3227,27 @@ export default function ChatView(props: ChatViewProps) {
      );
      return item ? [item] : [];
    });
@@ -165,7 +185,7 @@ index c2dc3f3c38..dcb6222aea 100644
    const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
      limitRecoveryRun !== null && activeThreadShell !== null
        ? {
-@@ -3207,7 +3252,21 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3207,7 +3272,21 @@ export default function ChatView(props: ChatViewProps) {
              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
            },
          }
@@ -188,7 +208,7 @@ index c2dc3f3c38..dcb6222aea 100644
      messages,
    );
    const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-@@ -3641,26 +3700,6 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3641,26 +3720,6 @@ export default function ChatView(props: ChatViewProps) {
      setPendingServerThreadStartFromOriginByThreadId,
      scheduleComposerFocus: scheduleComposerFocusStable,
    });
@@ -215,7 +235,7 @@ index c2dc3f3c38..dcb6222aea 100644
    const { onSend, captureDetachedSend } = useComposerSend({
      environmentId,
      workspaceMissing: missingWorkspace !== null,
-@@ -4356,9 +4395,10 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4356,9 +4415,10 @@ export default function ChatView(props: ChatViewProps) {
                    }
                    activeTurnStartedAt={activeWorkStartedAt}
                    providerStartingLabel={
@@ -997,6 +1017,135 @@ index 568e13e759..440225e41d 100644
    const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
    const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
    const unlistedParentKey =
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 4f2ecd0084..8df8712395 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -269,7 +269,10 @@ import {
+ import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
+ import { useThreadContextDrop, threadContextDropTargetProps } from "./threadContextDrag";
+ import { droppedThreadContextRecord } from "./threadContextDrop.logic";
+-import { readThreadShell } from "~/state/entities";
++import { readThreadShell, useThreadStatus } from "~/state/entities";
++import { useEnvironmentSessionState } from "~/state/session";
++import { environmentPresentations } from "~/state/presentation";
++import { useReconnectSubmit } from "./useReconnectSubmit";
+ import { useLinkedEnvironments } from "~/state/peerLinks";
+ import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
+ import { threadContextAttachment } from "~/lib/threadContextAttachment";
+@@ -3017,6 +3020,96 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+       staysInThread: followsUp && (isFollowUpDraft(composerDraftTarget) || threadOwesWork()),
+     };
+   };
++  const reconnectSession = useEnvironmentSessionState(
++    routeKind === "server" ? environmentId : null,
++  );
++  const reconnectStatus = useThreadStatus(routeKind === "server" ? routeThreadRef : null);
++  const holdReconnectSubmit = useReconnectSubmit(
++    composerDraftTargetKey,
++    () => {
++      const connection = appAtomRegistry.get(
++        environmentPresentations.connectionAtom(environmentId),
++      );
++      const draft = getComposerDraft(composerDraftTarget);
++      if (
++        routeKind !== "server" ||
++        typeof composerDraftTarget === "string" ||
++        composerDraftTargetKey !== scopedThreadKey(routeThreadRef) ||
++        attachmentTargetKeyRef.current !== composerDraftTargetKey ||
++        !composerMountedRef.current ||
++        hiddenThread ||
++        backgroundThread ||
++        !activeThread ||
++        activeThread.id !== routeThreadRef.threadId ||
++        activeThreadId !== activeThread.id ||
++        activeThread.environmentId !== environmentId ||
++        activeThread.archivedAt != null ||
++        activeThread.deletedAt != null ||
++        activeThread.runtime?.activeRunId != null ||
++        turnActive ||
++        threadOwesWork() ||
++        isEditingQueuedMessage ||
++        isSendBusy ||
++        isPreparingWorktree ||
++        isRevertingCheckpoint ||
++        submissionBlocked ||
++        composerSendHeld ||
++        !canOperateThread ||
++        !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
++        !reconnectSession.data ||
++        reconnectSession.hasError ||
++        !connection ||
++        connection.signInMissing ||
++        connection.awaitingApproval ||
++        (connection.phase !== "reconnecting" &&
++          connection.phase !== "connecting" &&
++          connection.phase !== "connected") ||
++        pendingApprovals.length ||
++        incomingPendingUserInputs.length ||
++        respondingRequestIds.length ||
++        activeThread.hasPendingApprovals ||
++        activeThread.hasPendingUserInput ||
++        activeThread.pendingSubagentRequest != null ||
++        activeThread.hasActionableProposedPlan ||
++        multipleModelSelections !== null ||
++        voiceInputActive ||
++        speechInput.preparing ||
++        !draft?.prompt.trim() ||
++        draft.prompt !== promptRef.current ||
++        draft.prompt.trimStart().startsWith("/") ||
++        composerDraftHasNonPromptContent(draft) ||
++        countPreparingComposerImages(composerDraftTargetKey) ||
++        pendingDraftWork.has(composerDraftTargetKey) ||
++        hasPendingKeys(composerDraftTargetKey)
++      )
++        return null;
++      return {
++        target: composerDraftTarget,
++        state:
++          connection.phase !== "connected"
++            ? "reconnecting"
++            : !environmentUnavailable && reconnectStatus === "live" && !reconnectSession.isPending
++              ? "ready"
++              : "syncing",
++        revision: {
++          prompt: draft.prompt,
++          project: activeThread.projectId,
++          branch: activeThread.branch,
++          cwd: gitCwd,
++          worktree: activeThread.worktreePath,
++          run: activeThread.latestRun?.runId,
++          last: activeThreadRuns.at(-1)?.id,
++          providerThread: activeThread.activeProviderThreadId,
++          session: reconnectSession.data.sessionId,
++          runtimeMode,
++          selectedProvider,
++          selectedModelSelection,
++          selectedPromptEffort,
++        },
++      };
++    },
++    () => submitComposerRef.current("auto", "foreground"),
++  );
+   const submitComposer = (
+     event?: { preventDefault: () => void },
+     dispatchMode?: ComposerDispatchMode,
+@@ -3170,6 +3263,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+       submissionTarget,
+       event,
+       onSend: (sendEvent) => {
++        // A reconnect must never replay a send that already reached the server.
++        if (
++          environmentUnavailable &&
++          options?.fromShortcut &&
++          dispatchMode === "auto" &&
++          submissionIntent === "foreground" &&
++          holdReconnectSubmit()
++        )
++          return false;
+         providerInputRejectedRef.current = false;
+         onSend(
+           sendEvent,
 diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
 index 5bbb6fe4c3..2e7c9d8591 100644
 --- a/apps/web/src/components/chat/ChatHeader.tsx
@@ -1931,10 +2080,10 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index ead24dd3e0..68002458f0 100644
+index ead24dd3e0..f02f5f9489 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -13883,5 +13883,79 @@
+@@ -13883,5 +13883,86 @@
    "bb1270b2126e33f3": ["В средах: ", ["count"]],
    "7411bdeb7cecff5d": ["Выйти на всех остальных клиентах в ", ["environment"], "?"],
    "a3ba97233cdeb61c": ["Выйти на всех остальных клиентах в средах (", ["count"], ")?"],
@@ -2005,15 +2154,22 @@ index ead24dd3e0..68002458f0 100644
 +  "c4955b010c0c6a0a": "Нет связи",
 +  "3ef5cdf1efd3319f": ["Открыть «", ["title"], "» в боковой панели"],
 +  "bd0477590365be88": "Показать только эту задачу",
-+  "b127ec892326e487": "Чаты задачи",
 +  "744120d6c35abb5d": "Все задачи",
 +  "5ac29aa29ef0c494": "Фокус",
 +  "47c5c0a8604d3c43": "Ждём подтверждения доставки. Пока не отправляйте сообщение повторно.",
-+  "070681b5e966cc7e": "Агент ещё не прочитал ваше уточнение.",
 +  "0bfac1ec9ac653b5": ["Переподключение к провайдеру (", ["progress"], ")"],
 +  "3a44d1d5550951dd": "Доставка сообщения не подтверждена",
-+  "bf454f4f2e09c66b": "Агент ещё не прочитал уточнение",
-+  "fe32d5fce7535ee8": "Облачные агенты могут не отвечать, пока не восстановится связь."
++  "fe32d5fce7535ee8": "Облачные агенты могут не отвечать, пока не восстановится связь.",
++  "6100a677cec40001": "Агент пока не подтвердил получение уточнения.",
++  "700ad2c0d9238993": "После подключения нет новой активности",
++  "6e0c99034e56d0d5": "Ждём подтверждения доставки",
++  "88fc00719ffff818": "Агент не подтвердил получение уточнения",
++  "26e63ba978e703ab": "Остановить запрос",
++  "18e49292983217da": "При остановке уточнение может отмениться. Перед повторной отправкой проверьте чат.",
++  "0715c25f8650abc2": "Если агент завис, остановите запрос и попробуйте снова.",
++  "aa065bdf44a6bc38": "Черновик сохранён. Проверьте текст и отправьте снова.",
++  "2516c1f29dfa92d4": "Ждём подключения к чату",
++  "304e652ecc57630a": "Если связь вернётся за 15 секунд, сообщение уйдёт один раз. Правка текста отменит отправку."
  }
 diff --git a/apps/web/src/index.css b/apps/web/src/index.css
 index 318598b516..d078905106 100644
@@ -2249,6 +2405,258 @@ index b4dea8ca07..180a6a9c56 100644
    ChatIssuesRoute: ChatIssuesRoute,
    ChatNewRoute: ChatNewRoute,
    ChatPullRequestsRoute: ChatPullRequestsRoute,
+diff --git a/apps/web/src/state/threads.test.ts b/apps/web/src/state/threads.test.ts
+index 90175450c7..a77ee8d64d 100644
+--- a/apps/web/src/state/threads.test.ts
++++ b/apps/web/src/state/threads.test.ts
+@@ -28,11 +28,15 @@ import type {
+ } from "@t3tools/contracts/orchestrationV2";
+ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import * as DateTime from "effect/DateTime";
++import { it as effectIt } from "@effect/vitest";
++import * as Deferred from "effect/Deferred";
++import * as Effect from "effect/Effect";
++import * as Fiber from "effect/Fiber";
+ import * as Option from "effect/Option";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import * as Atom from "effect/reactivity/Atom";
+ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+-import { describe, expect, it } from "vite-plus/test";
++import { describe, expect, it, vi } from "vite-plus/test";
+
+ import { resolveBackgroundThreadRequest } from "../components/backgroundThreadAnnouncement";
+ import { desktopLocalConnectionId } from "../connection/desktopLocal";
+@@ -41,6 +45,9 @@ import {
+   createLocalKeepAliveEnvironmentIdsAtom,
+   createRunningThreadKeepAliveAtom,
+   localKeepAliveEnvironmentIds,
++  environmentThreadDetails,
++  startComposerTurn,
++  threadEnvironment,
+ } from "./threads";
+
+ const LOCAL = EnvironmentId.make("local");
+@@ -428,3 +435,129 @@ describe("createRunningThreadKeepAliveAtom", () => {
+     });
+   });
+ });
++
++describe("startComposerTurn", () => {
++  const threadId = ThreadId.make("chat");
++  const messageId = MessageId.make("message-chat");
++  const input = {
++    threadId,
++    runtimeMode: "full-access" as const,
++    interactionMode: "default" as const,
++    message: { messageId, role: "user" as const, text: "Continue", attachments: [] },
++  };
++  effectIt.effect.each(["queued", "running", "steer"] as const)(
++    "releases a %s send on exact host acceptance without issuing another command",
++    (kind) =>
++      Effect.gen(function* () {
++        const registry = AtomRegistry.make();
++        const source = Atom.make<EnvironmentThreadState>(EMPTY_ENVIRONMENT_THREAD_STATE).pipe(
++          Atom.keepAlive,
++        );
++        const observing = yield* Deferred.make<void>();
++        using observe = vi.spyOn(environmentThreadDetails, "stateAtom").mockReturnValue(
++          Atom.make((get) => {
++            Deferred.doneUnsafe(observing, Effect.void);
++            return get(source);
++          }),
++        );
++        const onSent = vi.fn();
++        using dispatch = vi
++          .spyOn(threadEnvironment.startTurn, "run")
++          .mockImplementation((_, target) =>
++            Effect.sync(() => target.input.onSent?.()).pipe(Effect.andThen(Effect.never)),
++          );
++        try {
++          const state = AsyncResult.getOrThrow(
++            detail("chat", kind === "queued" ? "queued" : "running"),
++          );
++          const thread = Option.getOrThrow(state.data);
++          const projection =
++            kind !== "steer"
++              ? thread
++              : {
++                  ...thread,
++                  runs: thread.runs.map((run) => ({
++                    ...run,
++                    userMessageId: MessageId.make("original"),
++                  })),
++                  messages: [
++                    {
++                      threadId,
++                      id: messageId,
++                      role: "user" as const,
++                      runId: thread.runs[0]!.id,
++                      text: input.message.text,
++                      attachments: [],
++                      createdBy: "user" as const,
++                      creationSource: "web" as const,
++                      nodeId: null,
++                      streaming: false,
++                      createdAt: NOW,
++                      updatedAt: NOW,
++                    },
++                  ],
++                };
++          const result = yield* startComposerTurn
++            .run(registry, { environmentId: LOCAL, input: { ...input, onSent } })
++            .pipe(Effect.forkChild);
++          yield* Deferred.await(observing);
++          registry.set(source, {
++            ...state,
++            status: "cached",
++            data: Option.some(projection),
++            sequence: 1,
++          });
++          registry.set(source, {
++            ...state,
++            data: Option.some({
++              ...projection,
++              thread: { ...projection.thread, id: ThreadId.make("other") },
++            }),
++            sequence: 2,
++          });
++          registry.set(source, {
++            ...state,
++            data: Option.some({
++              ...projection,
++              runs: projection.runs.map((run) => ({
++                ...run,
++                userMessageId: MessageId.make("other"),
++              })),
++              messages: projection.messages.map((message) => ({ ...message, runId: null })),
++            }),
++            sequence: 3,
++          });
++          registry.set(source, { ...state, data: Option.some(projection), sequence: 4 });
++          expect(yield* Fiber.join(result)).toEqual({ sequence: 4 });
++          expect(observe).toHaveBeenCalledWith({ environmentId: LOCAL, threadId });
++          expect(dispatch).toHaveBeenCalledTimes(1);
++          expect(onSent).toHaveBeenCalledTimes(1);
++        } finally {
++          registry.dispose();
++        }
++      }),
++  );
++
++  effectIt.effect("leaves thread creation and worktree setup to their launch result", () =>
++    Effect.gen(function* () {
++      const registry = AtomRegistry.make();
++      using observe = vi.spyOn(environmentThreadDetails, "stateAtom");
++      using dispatch = vi
++        .spyOn(threadEnvironment.startTurn, "run")
++        .mockReturnValue(Effect.succeed({ sequence: 10 }));
++      try {
++        const target = {
++          environmentId: LOCAL,
++          input: { ...input, bootstrap: { prepareWorktree: { projectCwd: "/repo" } } },
++        };
++        expect(yield* startComposerTurn.run(registry, target)).toEqual({
++          sequence: 10,
++        });
++        expect(dispatch).toHaveBeenCalledWith(registry, target);
++        expect(observe).not.toHaveBeenCalled();
++      } finally {
++        registry.dispose();
++      }
++    }),
++  );
++});
+diff --git a/apps/web/src/state/threads.ts b/apps/web/src/state/threads.ts
+index 35fbfb120e..fd786f8af9 100644
+--- a/apps/web/src/state/threads.ts
++++ b/apps/web/src/state/threads.ts
+@@ -21,6 +21,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
++import * as Deferred from "effect/Deferred";
+ import * as Effect from "effect/Effect";
+ import * as Option from "effect/Option";
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+@@ -55,24 +56,55 @@ export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
+   environmentThreads.stateAtom,
+ );
+
+-// The host can finish a message's run before its dispatch reply arrives. An ended run proves the
+-// host took the message, so the send settles instead of holding the composer and the thread's queue.
++// A live projection can beat a lost dispatch reply. Its run proves the host accepted the
++// send even while queued. A steer joins an existing run, so only its own message proves it.
++// This acknowledges the host, not that the provider has read or acted on the message.
+ export const startComposerTurn: typeof threadEnvironment.startTurn = {
+   label: threadEnvironment.startTurn.label,
+-  run: (registry, target) => {
+-    const dispatch = threadEnvironment.startTurn.run(registry, target);
++  run: Effect.fn("startComposerTurn")(function* (
++    registry: AtomRegistry.AtomRegistry,
++    target: Parameters<typeof threadEnvironment.startTurn.run>[1],
++  ) {
+     const { environmentId, input } = target;
+-    if (input.bootstrap) return dispatch;
+-    const runEnded = AtomRegistry.toStream(
++    if (input.bootstrap) return yield* threadEnvironment.startTurn.run(registry, target);
++    // Do not race attachment persistence or an earlier command holding the thread's send lane.
++    const sent = yield* Deferred.make<void>();
++    const dispatch = threadEnvironment.startTurn.run(registry, {
++      environmentId,
++      input: {
++        ...input,
++        onSent: () => {
++          input.onSent?.();
++          Deferred.doneUnsafe(sent, Effect.void);
++        },
++      },
++    });
++    const {
++      threadId,
++      message: { messageId },
++    } = input;
++    const accepted = AtomRegistry.toStream(
+       registry,
+-      environmentThreadDetails.stateAtom({ environmentId, threadId: input.threadId }),
++      environmentThreadDetails.stateAtom({ environmentId, threadId }),
+     ).pipe(
+-      Stream.filter((state) =>
+-        Option.exists(state.data, (thread) =>
+-          thread.runs.some(
+-            (run) => run.userMessageId === input.message.messageId && run.completedAt !== null,
++      Stream.filter(
++        (state) =>
++          state.status === "live" &&
++          Option.exists(
++            state.data,
++            (thread) =>
++              thread.thread.id === threadId &&
++              (thread.runs.some(
++                (run) => run.threadId === threadId && run.userMessageId === messageId,
++              ) ||
++                thread.messages.some(
++                  (message) =>
++                    message.id === messageId &&
++                    message.threadId === threadId &&
++                    message.role === "user" &&
++                    message.runId !== null,
++                )),
+           ),
+-        ),
+       ),
+       Stream.runHead,
+       Effect.flatMap(
+@@ -82,8 +114,8 @@ export const startComposerTurn: typeof threadEnvironment.startTurn = {
+         }),
+       ),
+     );
+-    return Effect.raceFirst(dispatch, runEnded);
+-  },
++    return yield* Effect.raceFirst(dispatch, Deferred.await(sent).pipe(Effect.andThen(accepted)));
++  }),
+ };
+
+ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
 index 94835a3604..45cd150557 100644
 --- a/apps/web/vite.config.ts

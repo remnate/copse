@@ -17,7 +17,7 @@ function Notice(props: Partial<Parameters<typeof useChatConnectionNotice>[0]>) {
       <div data-activity="">{activity}</div>
       {banner ? (
         <div role="alert">
-          {banner.title} {banner.description}
+          {banner.title} {banner.description} {banner.actions}
         </div>
       ) : null}
     </>
@@ -76,7 +76,7 @@ it("only presents an active retry from this run's root, distinct from server rec
   expect(runningProviderRetry({ runs, turnItems: [item] }, null)).toBeNull();
   await using screen = await render(<Notice retry={retry} unreadSteerId="follow-up" />);
   expect(screen.container.textContent).toContain("Reconnecting to provider (2/5)");
-  expect(screen.container.textContent).toContain("The agent has not read your follow-up yet.");
+  expect(screen.container.textContent).toContain("The agent has not confirmed your follow-up yet.");
   await screen.rerender(<Notice retry={{ connection: false, progress: "3" }} />);
   expect(screen.container.textContent).toContain("Retrying provider (3)");
   await screen.rerender(<Notice retry={retry} phase="reconnecting" />);
@@ -96,7 +96,30 @@ it("distinguishes an unacknowledged send from a follow-up the provider hasn't re
   await screen.rerender(<Notice unreadSteerId="b" />);
   expect(screen.container.textContent).toBe("");
   await act(() => vi.advanceTimersByTime(15000));
-  expect(screen.container.textContent).toContain("Waiting for the agent to read your follow-up");
+  expect(screen.container.textContent).toContain("Waiting for the agent to confirm your follow-up");
   await screen.rerender(<Notice />);
+  expect(screen.container.textContent).toBe("");
+});
+
+it("offers a manual stop only for the interrupted run, and clears it on progress", async () => {
+  using online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const onStop = vi.fn();
+  await using screen = await render(<Notice runKey="original" revision="a" onStop={onStop} />);
+  using _timers = fakeTimers();
+  online.mockReturnValue(true);
+  await act(() => {
+    window.dispatchEvent(new Event("online"));
+  });
+  await act(() => vi.advanceTimersByTime(14_999));
+  expect(screen.container.querySelector("button")).toBeNull();
+  await act(() => vi.advanceTimersByTime(1));
+  expect(screen.container.textContent).toContain("No new activity since reconnecting");
+  expect(onStop).not.toHaveBeenCalled();
+  await act(() => screen.container.querySelector("button")!.click());
+  expect(onStop).toHaveBeenCalledOnce();
+  await screen.rerender(<Notice runKey="original" revision="b" onStop={onStop} />);
+  expect(screen.container.textContent).toBe("");
+  await screen.rerender(<Notice runKey="new" revision="a" onStop={onStop} />);
+  await act(() => vi.advanceTimersByTime(20_000));
   expect(screen.container.textContent).toBe("");
 });
