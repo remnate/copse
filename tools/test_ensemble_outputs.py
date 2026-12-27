@@ -52,6 +52,12 @@ class OutputTests(unittest.TestCase):
 
     def test_ignored_bytecode_cannot_certify_a_same_size_same_second_edit(self):
         self.write(".gitignore", "__pycache__/\n")
+        self.check_cached_source()
+
+    def test_untracked_bytecode_cannot_certify_a_same_size_same_second_edit(self):
+        self.check_cached_source()
+
+    def check_cached_source(self):
         self.write("logic.py", "def answer(): return 1\n")
         self.write("test_logic.py", "import logic, unittest\n"
                    "class Test(unittest.TestCase):\n"
@@ -73,6 +79,19 @@ class OutputTests(unittest.TestCase):
         self.assertIn("AssertionError: 2 != 1", result)
         self.assertNotIn("Verified snapshot", result)
         self.assertEqual(cache.read_bytes(), original)
+
+    def test_untracked_bytecode_is_hidden_but_tracked_inputs_are_visible(self):
+        self.write("pkg/__pycache__/tracked.pyc", "tracked")
+        self.git("add", "pkg/__pycache__/tracked.pyc")
+        for name in ["pkg/__pycache__/stale.pyc", "legacy.pyo", "node_modules/lib/dep.pyc",
+                     "pkg/__pycache__/other.txt"]:
+            self.write(name, "extra")
+        self.guard("verify", self.guard("snapshot"), "--", "sh", "-ec",
+                   'test ! -e pkg/__pycache__/stale.pyc; test ! -e legacy.pyo; '
+                   'test "$(cat pkg/__pycache__/tracked.pyc)" = tracked; '
+                   'test "$(cat node_modules/lib/dep.pyc)" = extra; '
+                   'test "$(cat pkg/__pycache__/other.txt)" = extra')
+        self.assertEqual((self.work / "pkg/__pycache__/stale.pyc").read_text(), "extra")
 
     def test_ignored_bytecode_in_mixed_and_collapsed_directories(self):
         self.write(".gitignore", "*.pyc\nbuild/\nnode_modules/\n")

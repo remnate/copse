@@ -60,7 +60,14 @@ def ignored_outputs(index_git, root, cache=None):
     # Git collapses ignored directories, even above the actual output (build/app/dist).
     # Walk only these untracked trees. Keep the largest masks that spare dependencies
     # and the validated cache, which has its own index and ignore rules.
+    # An untracked .pyc can still satisfy Python's timestamp and size check.
+    # Keep tracked inputs and dependencies, even in mixed cache directories.
+    untracked = index_git("ls-files", "--others", "--exclude-standard", "-z", "--", "*.pyc", "*.pyo")
     hidden = set()
+    for raw in untracked.split(b"\0"):
+        path = Path(os.fsdecode(raw))
+        if path.name.endswith(BYTECODE) and "node_modules" not in path.parts:
+            hidden.add(path)
 
     pending = []
     paths = index_git("ls-files", "--ignored", "--others", "--directory",

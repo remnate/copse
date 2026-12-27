@@ -60,6 +60,24 @@ def masks(project, hidden, omitted):
                 yield from ("--ro-bind", "/dev/null", target)
 
 
+def jdk_mounts():
+    # OpenJDK on some distributions links its configuration outside /usr.
+    # Expose only the public JVM security properties, never the entire conf tree.
+    files = {p.resolve() for p in Path("/usr/lib/jvm").glob("*/conf/security/java.security")}
+    for path in sorted(files):
+        if re.fullmatch(r"/etc/java-?[0-9]+-openjdk/security/java\.security", str(path)):
+            info = path.stat()
+            if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_mode & stat.S_IROTH:
+                yield from ("--ro-bind", str(path), str(path))
+    # Debian launchers normally point into /etc/alternatives.
+    for name in ("java", "javac"):
+        link = Path("/etc/alternatives", name)
+        if link.is_symlink():
+            executable = link.resolve()
+            if executable.is_relative_to("/usr/lib/jvm") and executable.name == name:
+                yield from ("--symlink", str(executable), str(link))
+
+
 def run(project, command, hidden=()):
     bwrap = shutil.which("bwrap", path=os.defpath)
     if sys.platform != "linux" or not bwrap:
@@ -87,10 +105,12 @@ def run(project, command, hidden=()):
         "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev",
         "--tmpfs", "/tmp", "--dir", "/tmp/home", "--ro-bind", "/usr", "/usr",
         "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
-        "--ro-bind-try", "/lib64", "/lib64", "--overlay-src", str(project),
+        "--ro-bind-try", "/lib64", "/lib64", *jdk_mounts(), "--overlay-src", str(project),
         "--tmp-overlay", "/work", *mounts, "--chdir", "/work", "--", *command,
     ]
-    env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp/home", "LANG": "C.UTF-8", "CI": "true"}
+    # Direct runs also need a fresh Python import cache, even without a Git index.
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp/home", "LANG": "C.UTF-8", "CI": "true",
+           "PYTHONPYCACHEPREFIX": "/tmp/pycache"}
     return subprocess.run(args, stdin=subprocess.DEVNULL, env=env).returncode
 
 
