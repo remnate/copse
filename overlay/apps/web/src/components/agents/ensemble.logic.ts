@@ -7,7 +7,7 @@ import {
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
-import { currentTask } from "./ensembleStop";
+import { currentTask, remoteStopState } from "./ensembleStop";
 
 /** What the ensemble page reads of the lead's chat and of each agent's chat. */
 export type EnsembleChat = Pick<
@@ -37,6 +37,8 @@ export interface EnsembleMember {
   readonly threadId: ThreadId | null;
   readonly title: string;
   readonly checker: boolean;
+  /** Retain earlier assignments for history, costs and interruption. */
+  readonly earlier?: boolean;
   readonly roleUnknown?: boolean;
   /** The child started another run before its task arrived in the lead's projection. */
   readonly childActive?: boolean;
@@ -110,9 +112,38 @@ export function incompleteHistory(chat: Pick<EnsembleChat, "turnItems" | "histor
   );
 }
 
+type Run = EnsembleChat["runs"][number];
+
+// A queued run keeps its original ordinal even if it executes after a later request.
+const eventTime = (at: DateTime.Utc | null) =>
+  at === null ? Infinity : DateTime.toEpochMillis(at);
+
+function executionOrder(a: Run, b: Run) {
+  return (
+    eventTime(a.completedAt) - eventTime(b.completedAt) ||
+    eventTime(a.startedAt) - eventTime(b.startedAt) ||
+    0
+  );
+}
+
+// restart_active replaces the attempt while retaining the run and its old turn items.
+function belongsToAttempt(
+  chat: Pick<EnsembleChat, "providerTurns">,
+  run: Run,
+  item: EnsembleChat["turnItems"][number],
+) {
+  if (run.activeAttemptId == null) return item.providerTurnId == null;
+  return chat.providerTurns.some(
+    (turn) =>
+      turn.id === item.providerTurnId &&
+      turn.runAttemptId === run.activeAttemptId &&
+      !turn.promptDropped,
+  );
+}
+
 function observedCheck(
   chat: EnsembleChat | undefined,
-  run: EnsembleChat["runs"][number] | undefined,
+  run: Run | undefined,
   prompt: string,
   digest: string | undefined,
 ) {
@@ -123,12 +154,12 @@ function observedCheck(
     !digest ||
     run.status !== "completed" ||
     run.completedAt === null ||
-    run.id !== chat.runs.at(-1)?.id ||
+    chat.runs.some((other) => other !== run && executionOrder(other, run) >= 0) ||
     SNAPSHOT_LINE.exec(prompt)?.[1] !== digest
   )
-    return false;
+    return null;
   const expected = CHECK_LINE.exec(prompt)?.[1];
-  if (!expected) return false;
+  if (!expected) return null;
   // Older rows can be appended on expansion. Their ordinal preserves execution order.
   let last: EnsembleChat["turnItems"][number] | undefined;
   for (const item of chat.turnItems) {
@@ -140,18 +171,19 @@ function observedCheck(
     last?.type !== "command_execution" ||
     last.status !== "completed" ||
     last.completedAt === null ||
-    last.outputIndicatesFailure
+    last.outputIndicatesFailure ||
+    !belongsToAttempt(chat, run, last)
   )
-    return false;
+    return null;
   const command = guardCommand(last.input);
-  if (command?.[1] !== digest || command[2] !== expected) return false;
-  if (last.exitCode !== undefined) return last.exitCode === 0;
+  if (command?.[1] !== digest || command[2] !== expected) return null;
+  if (last.exitCode !== undefined) return last.exitCode === 0 ? last.completedAt : null;
   // Older helpers wrote diagnostics to stderr. Claude appends that stream after stdout.
   // Accept only the matching final receipt and narrowly recognized trailing Node warnings.
-  if (!last.output || last.outputOmitted) return false;
+  if (!last.output || last.outputOmitted) return null;
   const lines = last.output.trimEnd().split(/\r?\n/u);
   const marker = lines.findLastIndex((line) => line.startsWith("Verified snapshot "));
-  return (
+  const verified =
     marker >= 0 &&
     lines[marker] === "Verified snapshot " + digest &&
     lines
@@ -160,8 +192,8 @@ function observedCheck(
         /^(?:\(node:\d+\) (?:\[[\w_]+\] )?\w*Warning: .*|\(Use .+--trace-warnings .+ to show where the warning was created\)|\s*)$/u.test(
           line,
         ),
-      )
-  );
+      );
+  return verified ? last.completedAt : null;
 }
 
 function checkerReport(text: string) {
@@ -285,16 +317,14 @@ export function latestWords(chat: Pick<EnsembleChat, "messages">): string | null
 }
 
 /** The agent's last words in a run, once the run has ended. */
-function runReport(
-  chat: Pick<EnsembleChat, "messages" | "turnItems">,
-  run: EnsembleChat["runs"][number],
-) {
+function runReport(chat: Pick<EnsembleChat, "messages" | "turnItems" | "providerTurns">, run: Run) {
   if (run.completedAt === null) return null;
   // T3 can deliver commentary and the answer at the same timestamp. The message
   // array breaks ties by ID; turn items carry the actual execution order.
   let last: Extract<EnsembleChat["turnItems"][number], { type: "assistant_message" }> | undefined;
   for (const item of chat.turnItems) {
     if (item.type !== "assistant_message" || item.runId !== run.id || item.streaming) continue;
+    if (!belongsToAttempt(chat, run, item)) continue;
     if (!last || item.ordinal > last.ordinal) last = item;
   }
   const matches = (message: EnsembleChat["messages"][number]) =>
@@ -305,7 +335,8 @@ function runReport(
     );
     if (answer) return answer;
   }
-  return chat.messages.findLast(matches) ?? null;
+  // A bare message has no provider turn, so cannot prove which attempt sent it.
+  return run.activeAttemptId == null ? (chat.messages.findLast(matches) ?? null) : null;
 }
 
 const taskResult = ({ result }: EnsembleTask) =>
@@ -319,9 +350,9 @@ function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | un
   // Restarts can continue an untagged original run without creating a new task.
   // Keep the assignment from the original message and the evidence from its last attempt.
   const owned = new Set<string>();
-  let assignment: EnsembleChat["runs"][number] | undefined;
-  let run: EnsembleChat["runs"][number] | undefined;
-  for (const candidate of chat.runs) {
+  let assignment: Run | undefined;
+  let run: Run | undefined;
+  for (const candidate of chat.runs.toSorted(executionOrder)) {
     const parent =
       candidate.restartContinuationOfRunId ??
       candidate.manualContinuationOfRunId ??
@@ -365,7 +396,7 @@ function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | un
 
 type EditHistory = Partial<Pick<EnsembleChat, "turnItems" | "checkpoints" | "runs">>;
 
-function latestEdit(chat: EditHistory, checker = false): number {
+function latestEdit(chat: EditHistory): number {
   let last = -Infinity;
   const changedIds = new Set<string>();
   const changedOrdinals = new Set<number>();
@@ -376,10 +407,8 @@ function latestEdit(chat: EditHistory, checker = false): number {
     else if (checkpoint.appRunOrdinal != null) changedOrdinals.add(checkpoint.appRunOrdinal);
   }
   for (const item of chat.turnItems ?? []) {
-    // observedCheck orders a checker’s own explicit edits relative to its final command.
-    if (!checker && item.type === "file_change" && item.status !== "failed") {
-      if (item.completedAt === null) return Infinity;
-      last = Math.max(last, DateTime.toEpochMillis(item.completedAt));
+    if (item.type === "file_change" && item.status !== "failed") {
+      last = Math.max(last, eventTime(item.completedAt));
     } else if (
       item.type === "checkpoint" &&
       item.status === "completed" &&
@@ -389,17 +418,21 @@ function latestEdit(chat: EditHistory, checker = false): number {
       changedIds.add(item.runId);
     }
   }
-  // A run can begin before a review and capture its own earlier edits afterwards.
-  // Attribute shell edits to the run's start, never the capture time.
+  // The checkpoint proves this run changed files. A command can make the
+  // change long after the run started. Capture itself may also be delayed.
   if (changedIds.size || changedOrdinals.size) {
     for (const run of chat.runs ?? []) {
-      if (
-        run.startedAt !== null &&
-        run.status !== "rolled_back" &&
-        (changedIds.has(run.id) || changedOrdinals.has(run.ordinal))
-      ) {
-        last = Math.max(last, DateTime.toEpochMillis(run.startedAt));
+      if (run.status === "rolled_back") {
+        changedIds.delete(run.id);
+      } else if (changedIds.has(run.id) || changedOrdinals.has(run.ordinal)) {
+        changedIds.add(run.id);
+        if (run.startedAt) last = Math.max(last, DateTime.toEpochMillis(run.startedAt));
       }
+    }
+    for (const item of chat.turnItems ?? []) {
+      if (item.type !== "command_execution" || item.runId === null || !changedIds.has(item.runId))
+        continue;
+      last = Math.max(last, eventTime(item.completedAt));
     }
   }
   return last;
@@ -410,21 +443,84 @@ export function latestChecker(members: ReadonlyArray<EnsembleMember>): EnsembleM
   let latest: EnsembleMember | undefined;
   let time = -Infinity;
   for (const member of members) {
-    if (!member.checker) continue;
+    if (!member.checker || member.earlier) continue;
     const task = currentTask(member.tasks);
-    const start = DateTime.toEpochMillis(task.startedAt ?? task.updatedAt);
-    if (start > time || (start === time && memberTone(member) !== "done")) {
+    const end = member.childActive ? Infinity : eventTime(task.completedAt);
+    if (end > time || (end === time && memberTone(member) !== "done")) {
       latest = member;
-      time = start;
+      time = end;
     }
   }
   return latest;
 }
 
+type PlanHistory = Partial<
+  Pick<EnsembleChat, "runs" | "messages" | "turnItems" | "runtimeRequests">
+>;
+
+/** A queued invocation only takes over when it actually starts. Older pages can arrive last. */
+export function ensemblePlan(chat: PlanHistory) {
+  let start = -Infinity;
+  const proposals: { at: number; ordinal: number; open: boolean; parts: readonly PlannedPart[] }[] =
+    [];
+  for (const message of chat.messages ?? []) {
+    if (isUserMessage(message) && ENSEMBLE_COMMAND.test(message.text)) {
+      const run = chat.runs?.find((r) => r.userMessageId === message.id || r.id === message.runId);
+      if (run && (run.startedAt === null || run.status === "rolled_back")) continue;
+      start = Math.max(start, DateTime.toEpochMillis(run?.startedAt ?? message.createdAt));
+    } else if (message.role === "assistant") {
+      const parts = plannedParts(message.text);
+      if (parts.length)
+        proposals.push({
+          at: DateTime.toEpochMillis(message.createdAt),
+          ordinal: 0,
+          open: false,
+          parts,
+        });
+    }
+  }
+  for (const item of chat.turnItems ?? []) {
+    if (item.type !== "user_input_request") continue;
+    const parts = item.questions.flatMap((q) => plannedParts(q.question));
+    if (!parts.length) continue;
+    const asked =
+      item.startedAt ?? chat.runtimeRequests?.find((r) => r.id === item.requestId)?.createdAt;
+    const at = asked ? DateTime.toEpochMillis(asked) : -Infinity;
+    start = Math.max(start, at);
+    proposals.push({
+      at,
+      ordinal: item.ordinal,
+      open: isOrchestrationV2WorkActive(item.status),
+      parts,
+    });
+  }
+  return {
+    start,
+    proposals: proposals
+      .filter((p) => p.at >= start)
+      .sort((a, b) => b.at - a.at || b.ordinal - a.ordinal),
+  };
+}
+
+function earlierTask(task: EnsembleTask, start: number) {
+  const time = task.startedAt ?? task.completedAt;
+  return time != null && DateTime.toEpochMillis(time) < start;
+}
+
+export function visibleMember(member: EnsembleMember) {
+  return (
+    !member.earlier ||
+    isMemberActive(member) ||
+    member.state === "held" ||
+    remoteStopState(member.tasks) !== null
+  );
+}
+
 /** The agents the lead gave work to, in the order they started. */
 export function ensembleMembers(
-  chat: Pick<EnsembleChat, "subagents" | "historyIncomplete"> & EditHistory,
+  chat: Pick<EnsembleChat, "subagents" | "historyIncomplete"> & EditHistory & PlanHistory,
   chats: ReadonlyMap<string, EnsembleChat> = new Map(),
+  { start } = ensemblePlan(chat),
 ): ReadonlyArray<EnsembleMember> {
   const byKey = new Map<string, EnsembleTask[]>();
   for (const task of ownTasks(chat)) {
@@ -438,24 +534,36 @@ export function ensembleMembers(
       historyIncomplete: chat.historyIncomplete === true,
       turnItems: chat.turnItems ?? [],
     }) ||
-    [...byKey.keys()].some((key) => {
+    [...byKey].some(([key, tasks]) => {
+      const task = currentTask(tasks);
+      if (task.completedAt && DateTime.toEpochMillis(task.completedAt) < start) return false;
       const child = chats.get(key);
       return !child || incompleteHistory(child);
     });
+  // A successful guard checks the snapshot again after the command. It covers
+  // earlier edits, including ones made while the assignment was queued.
+  const checkedAt = new Map<string, number>();
   const members = [...byKey].map(([key, tasks]): EnsembleMember => {
-    const first = tasks[0]!;
+    const summary = currentTask(tasks);
+    const earlier = earlierTask(summary, start);
+    const assigned =
+      earlier || start === -Infinity ? tasks : tasks.filter((task) => !earlierTask(task, start));
+    const first = assigned[0]!;
     const memberChat = chats.get(key);
     const { prompt, result, run } = memberWords(tasks, memberChat);
     // T3 can drop a finished task's prompt before its child chat is available.
     const roles = [
-      ...tasks.map((task) => task.prompt),
+      ...assigned.map((task) => task.prompt),
       ...(memberChat?.messages ?? [])
-        .filter((message) => message.role === "user")
+        .filter(
+          (message) =>
+            message.role === "user" &&
+            (earlier || start === -Infinity || DateTime.toEpochMillis(message.createdAt) >= start),
+        )
         .map((message) => message.text),
     ];
     const compact = first.promptOmitted || !first.prompt;
     const roleMissing = compact && !roles.some((text) => ROLE_FILE.test(text));
-    const summary = currentTask(tasks);
     const compactCount = summary.resultOmitted
       ? /^problems:\s*(\d+)\s+verification:/iu.exec(summary.result?.trimStart() ?? "")?.[1]
       : undefined;
@@ -475,12 +583,17 @@ export function ensembleMembers(
       ) === true;
     const state = childActive ? "again" : memberState(tasks);
     const check = checker && state === "done" ? checkerReport(result ?? "") : null;
+    const needsGuard = check?.verification === "complete" && check.problems === 0;
+    const verified =
+      needsGuard && !partial ? observedCheck(memberChat, run, prompt, check.digest) : null;
+    if (verified) checkedAt.set(key, DateTime.toEpochMillis(verified));
     return {
       key,
       threadId: first.childThreadId,
       title: formatSubagentDisplayTitle(first.title?.trim() || promptTitle(first.prompt) || key),
       checker,
       roleUnknown,
+      earlier,
       brief: taskBrief(prompt),
       childActive,
       report: childActive || result === null ? null : excerpt(result) || null,
@@ -489,12 +602,7 @@ export function ensembleMembers(
         (check && compactCount && Number.isSafeInteger(Number(compactCount))
           ? Number(compactCount)
           : null),
-      verification:
-        check?.verification === "complete" &&
-        check.problems === 0 &&
-        (partial || !observedCheck(memberChat, run, prompt, check.digest))
-          ? "unconfirmed"
-          : (check?.verification ?? null),
+      verification: needsGuard && !verified ? "unconfirmed" : (check?.verification ?? null),
       state,
       tasks,
     };
@@ -503,7 +611,7 @@ export function ensembleMembers(
   let lastWork = latestEdit(chat);
   for (const member of members) {
     const child = chats.get(member.key);
-    if (child) lastWork = Math.max(lastWork, latestEdit(child, member.checker));
+    if (child) lastWork = Math.max(lastWork, latestEdit(child));
     if (member.childActive) lastWork = Infinity;
     if (member.checker) continue;
     const end = currentTask(member.tasks).completedAt;
@@ -511,9 +619,8 @@ export function ensembleMembers(
   }
   return members.map((member) => {
     const start = currentTask(member.tasks).startedAt;
-    return member.verification !== null &&
-      start !== null &&
-      lastWork > DateTime.toEpochMillis(start)
+    const checked = checkedAt.get(member.key) ?? (start && DateTime.toEpochMillis(start));
+    return member.verification !== null && checked !== null && lastWork > checked
       ? { ...member, verification: "outdated" }
       : member;
   });
@@ -535,43 +642,66 @@ export const isMemberActive = (member: Pick<EnsembleMember, "state">): boolean =
 
 /** Parts of the lead's plan that no agent has started. */
 export function waitingParts(
-  chat: Pick<EnsembleChat, "messages" | "turnItems">,
-  members: ReadonlyArray<Pick<EnsembleMember, "title">>,
+  chat: PlanHistory,
+  members: ReadonlyArray<
+    Pick<EnsembleMember, "title" | "earlier"> & Partial<Pick<EnsembleMember, "tasks">>
+  >,
+  plan = ensemblePlan(chat),
 ): ReadonlyArray<PlannedPart> {
-  // During approval no member of this proposal has started yet. A previous
-  // ensemble in this chat may have used some or all of the same titles.
-  const open = chat.turnItems.findLast(
-    (item) =>
-      item.type === "user_input_request" &&
-      isOrchestrationV2WorkActive(item.status) &&
-      item.questions.some((q) => plannedParts(q.question).length > 0),
-  );
-  if (open?.type === "user_input_request") {
-    return open.questions.flatMap((q) => plannedParts(q.question));
+  const open = plan.proposals.find((p) => p.open);
+  if (open) return open.parts;
+  const team = members.filter((member) => !member.earlier);
+  const started = new Set(team.map((member) => member.title.toLowerCase()));
+  // A numbered summary after delegation must not replace the original proposal.
+  let first = Infinity;
+  for (const member of team) {
+    for (const task of member.tasks ?? []) {
+      if (task.startedAt && !earlierTask(task, plan.start))
+        first = Math.min(first, DateTime.toEpochMillis(task.startedAt));
+    }
   }
-  // Without an open request, match the plan to the agents already started.
-  const plans = [
-    ...chat.messages.flatMap(({ role, text }) => (role === "assistant" ? [text] : [])),
-    ...chat.turnItems.flatMap((item) =>
-      item.type === "user_input_request" ? item.questions.map(({ question }) => question) : [],
-    ),
-  ]
-    .map(plannedParts)
-    .filter((parts) => parts.length > 0);
-  const started = new Set(members.map((member) => member.title.toLowerCase()));
-  // A final report can list the same parts, so once work starts only the plan it began from counts.
-  const plan =
-    members.length === 0
-      ? plans.at(-1)
-      : plans.findLast((parts) => parts.some((part) => started.has(part.title.toLowerCase())));
-  return plan?.filter((part) => !started.has(part.title.toLowerCase())) ?? [];
+  const proposal = plan.proposals.find(
+    ({ at, parts }) =>
+      at <= first && (!team.length || parts.some((part) => started.has(part.title.toLowerCase()))),
+  );
+  return proposal?.parts.filter((part) => !started.has(part.title.toLowerCase())) ?? [];
+}
+
+/** Only the current assignment contributes to success. Outstanding stops still matter. */
+export function ensembleTeam(
+  lead: EnsembleChat,
+  members: readonly EnsembleMember[],
+  plan = ensemblePlan(lead),
+) {
+  const team = members.filter(visibleMember);
+  const workers = team.filter((member) => !member.checker);
+  const checkers = team.filter((member) => member.checker);
+  const planned = waitingParts(lead, team, plan);
+  const planning = !team.some((member) => !member.earlier);
+  const showsChecker = checkers.length > 0 || isEnsembleChat(lead);
+  // Findings from a previous review can be superseded by a fresh check after fixes.
+  const finalCheck = latestChecker(checkers);
+  const verified =
+    !planning &&
+    !planned.length &&
+    !lead.historyIncomplete &&
+    !team.some(
+      (member) =>
+        member.roleUnknown ||
+        remoteStopState(member.tasks) !== null ||
+        member.state === "held" ||
+        isMemberActive(member),
+    ) &&
+    workers.every((member) => member.state === "done") &&
+    (!showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done"));
+  return { workers, checkers, planned, planning, showsChecker, verified };
 }
 
 /** An agent's working time as one span, so a second task goes on counting from the first. */
 export function memberTiming(member: Pick<EnsembleMember, "tasks">) {
   const latest = currentTask(member.tasks);
   const before = member.tasks
-    .slice(0, member.tasks.indexOf(latest))
+    .filter((task) => task !== latest)
     .reduce((total, { startedAt, completedAt }) => {
       if (startedAt === null || completedAt === null) return total;
       return total + DateTime.toEpochMillis(completedAt) - DateTime.toEpochMillis(startedAt);
@@ -670,7 +800,9 @@ function questionMessages(
 }
 
 /** What the lead said to the user: the end of each run they started, and of the last one. */
-function leadReports(chat: Pick<EnsembleChat, "messages" | "runs" | "subagents" | "turnItems">) {
+function leadReports(
+  chat: Pick<EnsembleChat, "messages" | "runs" | "subagents" | "turnItems" | "providerTurns">,
+) {
   const byId = new Map(chat.messages.map((message) => [message.id, message]));
   const tasks = ownTasks(chat);
   return chat.runs.flatMap((run): EnsembleMessage[] => {

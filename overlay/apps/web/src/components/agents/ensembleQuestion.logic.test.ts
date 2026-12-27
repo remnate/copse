@@ -1,4 +1,4 @@
-import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vite-plus/test";
@@ -29,6 +29,7 @@ const text = {
 it("shows the full new plan and the text field inside the pending request", () => {
   const html = renderToStaticMarkup(
     createElement(EnsembleQuestion, {
+      leadRef: { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("lead") },
       request: {
         requestId: RuntimeRequestId.make("new"),
         createdAt: "2026-12-28T00:00:00Z",
@@ -37,6 +38,9 @@ it("shows the full new plan and the text field inside the pending request", () =
         questions: [choice, text],
       },
       disabled: true,
+      onDismiss: () => {
+        throw new Error("no dismiss on render");
+      },
       onAnswer: () => {
         throw new Error("no response on render");
       },
@@ -47,6 +51,30 @@ it("shows the full new plan and the text field inside the pending request", () =
   expect(html).toContain("Start?");
   expect(html.match(/<textarea/g)).toHaveLength(1);
   expect(html).toMatch(/<textarea[^>]*disabled/);
+  expect(html).not.toContain("Dismiss question without answering");
+});
+
+it("offers dismissal separately from an answer for an async question", () => {
+  const html = renderToStaticMarkup(
+    createElement(EnsembleQuestion, {
+      leadRef: { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("lead") },
+      request: {
+        requestId: RuntimeRequestId.make("async"),
+        createdAt: "2026-12-28T00:00:00Z",
+        responseCapability: "message",
+        dismissible: true,
+        questions: [choice],
+      },
+      disabled: false,
+      onDismiss: () => {
+        throw new Error("no dismiss on render");
+      },
+      onAnswer: () => {
+        throw new Error("no response on render");
+      },
+    }),
+  );
+  expect(html).toContain("Dismiss question without answering");
 });
 
 it("submits a choice and a required free answer together", () => {

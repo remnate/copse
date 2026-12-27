@@ -1,39 +1,44 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputAnswer,
-  type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
-import { useState } from "react";
 
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { acceptsText, questionForm } from "./ensembleQuestion.logic";
+import { editAnswer, useEnsembleDrafts } from "./ensembleSession";
 
 interface QuestionProps {
+  readonly leadRef: ScopedThreadRef;
   readonly request: ThreadPendingUserInput;
   /** Short buttons in a row; what each one means moves to its tooltip. */
   readonly inline?: boolean;
   readonly disabled: boolean;
   readonly onAnswer: (answers: Record<string, PendingUserInputAnswer>) => void;
+  readonly onDismiss: () => void;
 }
 
-/** Question IDs can repeat across requests. Discard this form only when its request changes. */
-export function EnsembleQuestion(props: QuestionProps) {
-  return <QuestionFields key={props.request.requestId} {...props} />;
-}
-
-function QuestionFields({ request, inline = false, disabled, onAnswer }: QuestionProps) {
+export function EnsembleQuestion({
+  leadRef,
+  request,
+  inline = false,
+  disabled,
+  onAnswer,
+  onDismiss,
+}: QuestionProps) {
   const gt = useGT();
-  const [edits, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
-  const { questions } = request;
+  const { questions, requestId } = request;
+  const edits = useEnsembleDrafts((store) => store.get(threadKey(leadRef))?.answers.get(requestId));
   const { drafts, sendsAtOnce, answers, showSend, skip } = questionForm(
     questions,
-    edits,
+    edits ?? {},
     request.responseCapability === "message",
   );
   return (
@@ -63,7 +68,7 @@ function QuestionFields({ request, inline = false, disabled, onAnswer }: Questio
                   value,
                 );
                 const next = { ...drafts, [question.id]: draft };
-                setDrafts(next);
+                editAnswer(leadRef, requestId, question.id, draft);
                 const complete = sendsAtOnce ? buildPendingUserInputAnswers(questions, next) : null;
                 if (complete !== null) onAnswer(complete);
               };
@@ -114,14 +119,12 @@ function QuestionFields({ request, inline = false, disabled, onAnswer }: Questio
               value={drafts[question.id]?.customAnswer ?? ""}
               onChange={(event) => {
                 const value = event.currentTarget.value;
-                setDrafts((previous) => ({
-                  ...previous,
-                  [question.id]: setPendingUserInputCustomAnswer(
-                    question,
-                    previous[question.id],
-                    value,
-                  ),
-                }));
+                editAnswer(
+                  leadRef,
+                  requestId,
+                  question.id,
+                  setPendingUserInputCustomAnswer(question, drafts[question.id], value),
+                );
               }}
             />
           ) : null}
@@ -138,6 +141,18 @@ function QuestionFields({ request, inline = false, disabled, onAnswer }: Questio
           }}
         >
           {skip ? gt`Skip for now` : <T>Send</T>}
+        </Button>
+      ) : null}
+      {request.dismissible ? (
+        <Button
+          type="button"
+          size="sm-multiline"
+          variant="ghost"
+          className="self-start"
+          disabled={disabled}
+          onClick={onDismiss}
+        >
+          {gt`Dismiss question without answering`}
         </Button>
       ) : null}
     </div>

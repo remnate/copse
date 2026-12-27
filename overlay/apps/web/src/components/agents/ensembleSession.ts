@@ -1,5 +1,97 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
+import {
+  onThreadRequestsResolved,
+  type ThreadPendingUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
+import {
+  resolveThreadListStatus,
+  type ThreadListStatusInput,
+} from "@t3tools/client-runtime/state/thread-status";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { create } from "zustand";
 import type { EnsembleTask } from "./ensemble.logic";
+
+/** An async question can outlive Stop. It can also hide a running turn in the sidebar. */
+export function leadActivity(
+  shell: ThreadListStatusInput,
+  requests: readonly Pick<
+    ThreadPendingUserInput,
+    "requestId" | "responseMode" | "responseCapability"
+  >[],
+  teamActive: boolean,
+) {
+  const summary = shell.source?.pendingRuntimeRequest;
+  const blocking = (request: (typeof requests)[number]) =>
+    request.responseMode !== "message" && request.responseCapability !== "message";
+  const input =
+    requests.some(blocking) ||
+    (shell.hasPendingUserInput &&
+      (summary?.kind !== "user_input" ||
+        (summary.blocking ?? !requests.some((request) => request.requestId === summary.id))));
+  const needsYou = shell.hasPendingApprovals || input;
+  const status = resolveThreadListStatus({
+    ...shell,
+    hasPendingUserInput: input,
+    pendingSubagentRequest: null,
+  });
+  const leadRuns =
+    status === "preparing" || status === "working" || (status === "waiting" && !teamActive);
+  return { leadRuns, needsYou, leadActive: leadRuns || needsYou };
+}
+
+type Edits = Record<string, PendingUserInputDraftAnswer>;
+interface ThreadDrafts {
+  readonly message: string;
+  readonly answers: ReadonlyMap<string, Edits>;
+}
+
+// Keep the board's plain text separate from the chat composer's attachments and context.
+// Bound inactive threads, never individual questions on the open board.
+export const useEnsembleDrafts = create<ReadonlyMap<string, ThreadDrafts>>(() => new Map());
+
+function updateDrafts(ref: ScopedThreadRef, update: (drafts: ThreadDrafts) => ThreadDrafts) {
+  const key = threadKey(ref);
+  useEnsembleDrafts.setState((current) => {
+    const before = current.get(key) ?? { message: "", answers: new Map<string, Edits>() };
+    const after = update(before);
+    if (after === before) return current;
+    const next = new Map(current);
+    next.delete(key);
+    if (after.message || after.answers.size) next.set(key, after);
+    if (next.size > 64) next.delete(next.keys().next().value!);
+    return next;
+  }, true);
+}
+
+export function editLeadMessage(ref: ScopedThreadRef, message: string, sent?: string) {
+  updateDrafts(ref, (drafts) =>
+    sent !== undefined && drafts.message !== sent ? drafts : { ...drafts, message },
+  );
+}
+
+export function editAnswer(
+  ref: ScopedThreadRef,
+  requestId: string,
+  questionId: string,
+  draft: PendingUserInputDraftAnswer,
+) {
+  updateDrafts(ref, (drafts) => {
+    const answers = new Map(drafts.answers);
+    answers.set(requestId, { ...answers.get(requestId), [questionId]: draft });
+    return { ...drafts, answers };
+  });
+}
+
+onThreadRequestsResolved((event) => {
+  updateDrafts(event, (drafts) => {
+    if (!drafts.answers.size) return drafts;
+    const pending = new Set<string>(event.pendingRequestIds);
+    const answers = new Map([...drafts.answers].filter(([id]) => pending.has(id)));
+    return answers.size === drafts.answers.size ? drafts : { ...drafts, answers };
+  });
+});
 
 export type QueueItem = Pick<OrchestrationV2Run, "status" | "queueHeld">;
 

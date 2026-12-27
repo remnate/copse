@@ -4,17 +4,31 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 
 import type { EnsembleTask } from "./ensemble.logic";
 
 /** Follow-ups enter the same child thread before its running task has ended. */
 export function currentTask(tasks: ReadonlyArray<EnsembleTask>): EnsembleTask {
-  return (
+  const active =
     tasks.findLast(({ status }) => status === "running" || status === "waiting") ??
     tasks.findLast(({ status }) => status === "pending") ??
-    tasks.findLast(({ status }) => status === "idle") ??
-    tasks.at(-1)!
-  );
+    tasks.findLast(({ status }) => status === "idle");
+  if (active) return active;
+
+  // Reordering changes the child's queue, but the parent still lists tasks in submission order.
+  // A later stop acknowledgement can change updatedAt without changing the result.
+  let latest = tasks.at(-1)!;
+  let end = -Infinity;
+  for (const task of tasks) {
+    if (!task.completedAt) continue;
+    const time = DateTime.toEpochMillis(task.completedAt);
+    if (time >= end) {
+      latest = task;
+      end = time;
+    }
+  }
+  return latest;
 }
 
 /** A remote interruption can be recorded locally before it reaches the linked environment. */
@@ -31,8 +45,9 @@ export function remoteStopPending(task: EnsembleTask): boolean {
 /** T3 stops retrying even if a link disappears or a stop is permanently refused.
  * Only the remote run's own terminal result proves it ended there. */
 export function remoteStopState(tasks: ReadonlyArray<EnsembleTask>) {
+  // Each linked task can still owe a stop, even after another one reported a result.
+  if (tasks.some(remoteStopPending)) return "pending";
   const task = currentTask(tasks);
-  if (remoteStopPending(task)) return "pending";
   if (
     task.remoteChild !== undefined &&
     (task.status === "cancelled" || task.status === "interrupted") &&
