@@ -221,12 +221,16 @@ def tree_changes(base, tip):
 
 def preflight(before, after):
     # A file being deleted can be the parent of an incoming path.
-    for path in before.keys() | after:
+    for path in before.keys() | after.keys():
         parent = path.parent
         while parent in before or not parent.is_dir():
             parent = parent.parent
         require(os.access(parent, os.W_OK | os.X_OK), f"cannot update directory: {parent}")
-    originals = {path: path.lstat() for path in before}
+    return verify_blobs(before)
+
+
+def verify_blobs(expected, env=None):
+    originals = {path: path.lstat() for path in expected}
     require(all(stat.S_ISREG(i.st_mode) or stat.S_ISLNK(i.st_mode) for i in originals.values()),
             "cannot replace a submodule or special file")
     # diff and apply can trust the index's stat cache even when the file changed.
@@ -234,28 +238,44 @@ def preflight(before, after):
     # blobs contain the destination name, never the file it points to.
     for path, info in originals.items():
         if stat.S_ISLNK(info.st_mode):
-            blob = git("hash-object", "--stdin", data=os.fsencode(os.readlink(path)))
+            blob = git("hash-object", "--stdin", data=os.fsencode(os.readlink(path)), env=env)
         else:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as src:
                 require(os.path.samestat(info, os.fstat(fd)), f"file replaced: {path}")
                 blob = subprocess.run(
                     ["git", "--no-optional-locks", "hash-object", f"--path={path}", "--stdin"],
-                    stdin=src, stdout=subprocess.PIPE, check=True,
+                    stdin=src, stdout=subprocess.PIPE, check=True, env=env,
                 ).stdout
-        require(blob.strip() == before[path], f"preserve local changes to {path}")
+        require(blob.strip() == expected[path], f"working file does not match Git blob: {path}")
     return originals
 
 
 def unchanged(path, info, *, moved=False):
     try:
         current = path.lstat()
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:
         return False
     # A rename or hard link changes ctime, even without a content change.
     return (os.path.samestat(current, info) and current.st_mode == info.st_mode
             and current.st_mtime_ns == info.st_mtime_ns and current.st_size == info.st_size
             and (moved or current.st_ctime_ns == info.st_ctime_ns))
+
+
+@contextmanager
+def recovery_directory(path):
+    # A concurrent writer can replace a removed directory with a symlink.
+    # Walk one component at a time, pinning each parent during restoration.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(".", flags)
+    try:
+        for name in path.parts:
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -275,7 +295,7 @@ def publish_files(index, lock, base, candidate, before, after, incoming):
         # Remove only empty directories that block a directory-to-file transition.
         parents = {d for path in before for d in path.parents}
         for directory in sorted(parents, key=lambda d: -len(d.parts)):
-            if directory in after or after.intersection(directory.parents):
+            if directory in after or after.keys() & directory.parents:
                 mode = directory.stat().st_mode
                 directory.rmdir()
                 removed[directory] = mode
@@ -299,8 +319,9 @@ def publish_files(index, lock, base, candidate, before, after, incoming):
         git("update-index", "--refresh", env=env)
         require(git("write-tree", env=env).decode().strip() == candidate and
                 git("rev-parse", "HEAD").decode().strip() == base, "index or base changed during integration")
-        deleted = before.keys() - after - set(created)
-        require(all(after.intersection(path.parents) or not os.path.lexists(path) for path in deleted) and
+        verify_blobs(after, env=env)
+        deleted = before.keys() - after.keys() - set(created)
+        require(all(after.keys() & path.parents or not os.path.lexists(path) for path in deleted) and
                 all(unchanged(path, info) for path, info in published.items()) and
                 all(unchanged(original, before[path], moved=True) for path, original in saved),
                 "concurrent modification during integration")
@@ -312,25 +333,34 @@ def publish_files(index, lock, base, candidate, before, after, incoming):
                 # first, then verify the captured inode before discarding it.
                 captured = backup / str(len(saved))
                 try:
-                    path.rename(captured)
-                except OSError:
-                    continue
-                if unchanged(captured, info, moved=True):
-                    captured.unlink()
-                else:
-                    saved.append((path, captured))
+                    with recovery_directory(path.parent) as parent:
+                        os.rename(path.name, captured, src_dir_fd=parent)
+                    if unchanged(captured, info, moved=True):
+                        captured.unlink()
+                    else:
+                        saved.append((path, captured))
+                except OSError as error:
+                    print(f"Could not roll back {path}: {error}", file=sys.stderr)
         for directory in reversed(created):
             try:
-                directory.rmdir()
+                with recovery_directory(directory.parent) as parent:
+                    os.rmdir(directory.name, dir_fd=parent)
             except OSError:
                 pass  # A concurrent edit can keep the new directory in use.
         for directory, mode in reversed(removed.items()):
-            if not os.path.lexists(directory):
-                directory.mkdir()
-                directory.chmod(stat.S_IMODE(mode))
+            try:
+                with recovery_directory(directory.parent) as parent:
+                    os.mkdir(directory.name, 0o700, dir_fd=parent)
+                with recovery_directory(directory) as restored:
+                    os.fchmod(restored, stat.S_IMODE(mode))
+            except FileExistsError:
+                pass  # A replacement is never overwritten, even to restore permissions.
+            except OSError as error:
+                print(f"Could not restore directory {directory}: {error}", file=sys.stderr)
         for path, original in reversed(saved):
             try:
-                os.link(original, path, follow_symlinks=False)
+                with recovery_directory(path.parent) as parent:
+                    os.link(original, path.name, dst_dir_fd=parent, follow_symlinks=False)
                 original.unlink()
             except OSError:
                 print(f"Could not restore {path}, original retained at {original}", file=sys.stderr)
@@ -406,7 +436,7 @@ def apply_batch(base, initial, patch, expected, receipt, record):
                     "candidate paths or contents differ from worker commits")
             changes = tree_changes(initial, candidate)
             before = {Path(p): r.split()[2] for p, r in changes.items() if not r.startswith(b":000000 ")}
-            after = {Path(p) for p, r in changes.items() if r.split()[1] != b"000000"}
+            after = {Path(p): r.split()[3] for p, r in changes.items() if r.split()[1] != b"000000"}
             originals = preflight(before, after)
             git("apply", "--index", "--check", *flags, data=patch)
             with tempfile.TemporaryDirectory(dir=index.parent) as directory:
@@ -416,7 +446,12 @@ def apply_batch(base, initial, patch, expected, receipt, record):
                 probe.unlink()
                 if after:
                     paths = b"".join(os.fsencode(path) + b"\0" for path in after)
-                    git("checkout-index", "--prefix=" + directory + "/", "-z", "--stdin",
+                    # --prefix changes where files go, but Git still reads attributes from
+                    # the old working tree unless the new tree is explicitly selected.
+                    attrs = [f"--attr-source={candidate}"] if any(
+                        Path(name).name == ".gitattributes" for name in changes
+                    ) else []
+                    git(*attrs, "checkout-index", "--prefix=" + directory + "/", "-z", "--stdin",
                         data=paths, env=env)
                 prepare_receipt(pending, dict(record, previous=initial, tree=candidate))
                 with publish_files(index, lock, base, candidate, originals, after, Path(directory)):

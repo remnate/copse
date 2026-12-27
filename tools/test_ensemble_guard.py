@@ -313,6 +313,99 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.git("show", ":a"), "new")
         self.assertEqual(self.file.read_bytes(), b"display new\r\n")
 
+    def test_checkout_obeys_new_attributes_and_round_trips_through_clean(self):
+        attrs = self.work / ".gitattributes"
+        attrs.write_text("a text eol=lf\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "Initial policy")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("config", "filter.marks.clean", "sed 's/^display //g'")
+        self.git("config", "filter.marks.smudge", "sed 's/^/display /g'")
+        self.parts = []
+        for branch, path, content in [("Policy", attrs, "a text eol=crlf filter=marks\n"),
+                                      ("Content", self.file, "fixed\n")]:
+            self.git("switch", "-qc", branch, self.base)
+            path.write_text(content)
+            self.git("commit", "-qam", "Update " + branch)
+            self.parts.append(dict(owner=branch, files=[path.name], commit=self.git("rev-parse", "HEAD")))
+            path.write_text("a text eol=lf\n" if path == attrs else "updated\n")
+            self.git("commit", "-qam", "Revise " + branch)
+        self.git("switch", "-q", "integration")
+        self.save()
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.file.read_bytes(), b"display fixed\r\n")
+        self.assertEqual(self.git("rev-parse", ":a"), self.git("hash-object", "a"))
+        self.assertEqual(self.git("show", ":a"), "fixed")
+        self.assertEqual(self.git("diff"), "")
+        for part in self.parts:
+            part["commit"] = self.git("rev-parse", part["owner"])
+        self.save()
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.file.read_bytes(), b"updated\n")
+        self.assertEqual(self.git("rev-parse", ":a"), self.git("hash-object", "a"))
+
+    def test_restore_conflict_does_not_strand_another_writers_original(self):
+        self.check_directory_conflict(symlink=False)
+
+    def test_restore_never_follows_a_replacement_symlink(self):
+        self.check_directory_conflict(symlink=True)
+
+    def check_directory_conflict(self, *, symlink):
+        outside = self.work.parent / "neighbor"
+        outside.mkdir()
+        folder = self.work / "src"
+        nested = folder / "lib/b"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("component\n")
+        self.git("add", "src/lib/b")
+        self.git("commit", "-qm", "Initial layout")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-qc", "One")
+        self.file.write_text("changed\n")
+        self.git("commit", "-qam", "First part")
+        self.git("switch", "-qc", "Two", self.base)
+        self.git("rm", "-q", "src/lib/b")
+        folder.write_text("new layout\n")
+        self.git("add", "src")
+        self.git("commit", "-qm", "Second part")
+        self.git("switch", "-q", "integration")
+        self.parts = [dict(owner="One", files=["a"], commit=self.git("rev-parse", "One")),
+                      dict(owner="Two", files=["src", "src/lib/b"], commit=self.git("rev-parse", "Two"))]
+        self.save()
+        guard = runpy.run_path(str(SCRIPT))
+        git = guard["git"]
+
+        def interrupt(*args, **kwargs):
+            if args[:2] == ("update-index", "--refresh") and kwargs.get("env"):
+                self.assertTrue(folder.is_file())
+                if symlink:
+                    folder.unlink()
+                    folder.symlink_to(outside, target_is_directory=True)
+                else:
+                    folder.write_text("local edit\n")
+                raise OSError("interrupted update")
+            return git(*args, **kwargs)
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(
+            guard["check_batch"].__globals__, git=interrupt
+        ), patch("sys.stderr") as err:
+            with self.assertRaisesRegex(OSError, "interrupted update"):
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+        self.assertEqual(self.file.read_text(), "start\n")
+        if symlink:
+            self.assertEqual(folder.readlink(), outside)
+            self.assertEqual(list(outside.iterdir()), [])
+        else:
+            self.assertEqual(folder.read_text(), "local edit\n")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        self.assertFalse(self.receipt.exists())
+        backups = list((self.work / ".git").glob("copse-recovery-*/*"))
+        self.assertEqual([f.read_text() for f in backups], ["component\n"])
+        self.assertIn("src/lib/b", str(err.write.call_args_list))
+        self.assertIn(str(backups[0]), str(err.write.call_args_list))
+
     def test_short_receipt_write_fails_before_publication(self):
         self.parts = self.parts[:1]
         self.branches()
