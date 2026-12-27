@@ -1,3 +1,4 @@
+import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
@@ -163,11 +164,27 @@ type MeteredChat = {
   readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly providerThreads?: ReadonlyArray<Driver>;
   readonly historyIncomplete?: boolean;
-};
+} & Partial<Pick<ThreadStructure, "messages" | "turnItems">>;
+
+/** History pages restore local messages and items, but never their runs or provider turns. */
+export function hasHistoryGap(chat: MeteredChat): boolean {
+  if (chat.historyIncomplete) return true;
+  const runs = new Set(chat.runs.map((run) => run.id));
+  const turns = new Set(chat.providerTurns.map((turn) => turn.id));
+  for (const item of chat.turnItems ?? []) {
+    if (
+      item.deferredWork !== undefined ||
+      (item.runId != null && !runs.has(item.runId)) ||
+      (item.providerTurnId != null && !turns.has(item.providerTurnId))
+    )
+      return true;
+  }
+  return chat.messages?.some(({ runId }) => runId != null && !runs.has(runId)) ?? false;
+}
 
 /** A loaded run can still lack the turn that would account for it. */
 export function hasUsageGap(chat: MeteredChat): boolean {
-  if (chat.historyIncomplete) return true;
+  if (hasHistoryGap(chat)) return true;
   const runs = chat.runs.filter((run) => run.startedAt != null);
   if (runs.length > chat.providerTurns.length) return true;
   const attempts = new Set(chat.providerTurns.map((turn) => turn.runAttemptId));
