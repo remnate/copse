@@ -128,6 +128,25 @@ describe("questionText", () => {
   });
 });
 
+it("retains older board events even when the visible page is full", () => {
+  const messages = Array.from({ length: 131 }, (_, i) =>
+    message({
+      id: String(i),
+      text: "Request " + i,
+      createdAt: at(i),
+    }),
+  );
+  const board = ensembleBoard({
+    leadThreadId: lead,
+    lead: chat({ messages }),
+    members: [],
+    chats: new Map(),
+  });
+  expect(board).toHaveLength(131);
+  expect(board.at(-1)?.text).toBe("Request 0");
+  expect(board[0]?.text).toBe("Request 130");
+});
+
 describe("latestWords", () => {
   const asked = message({ id: "asked" });
   const said = message({ id: "said", role: "assistant", text: "Two files.\n\n- a.js" });
