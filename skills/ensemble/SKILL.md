@@ -28,11 +28,15 @@ Write the list also for a tiny request and also when you think one agent is enou
 
 ## 2. Hand out the work
 
+Define the user-visible outcome and how to check it. Assign a single owner to each shared file and fix. Agree on shared interfaces before parallel work. For changes, check the baseline and note existing failures without disturbing local edits.
+
+Keep these limits in every assignment and follow them yourself. Stop only processes you started for this task, using the original handle or a verified PID. Never kill by name or pattern. For authorized transfers, allow only named task files on every attempt, including retries. Exclude secrets and personal data from transfers and reports.
+
 Start one worker per part with `delegate_task`:
 
 - `title`: the part's short name, exactly as in the plan.
 - `isolation`: `"worktree"` in a git repository, so that every worker has its own copy. A worktree starts from the last commit, so if the work needs uncommitted changes, or the folder is not a repository, use `"shared"` and keep the file lists strictly apart.
-- `task`: the first line is `Read ${CLAUDE_SKILL_DIR}/worker.md and work by it.` The second line is one plain sentence about the part, in the user's language. After it: what "done" means, which files are the worker's own, what it must leave alone, the decisions already made, and the commands for the checks. A worker sees none of this chat.
+- `task`: the first line is `Read ${CLAUDE_SKILL_DIR}/worker.md and work by it.` The second line is one plain sentence about the part, in the user's language. After it: what "done" means, which files are the worker's own, what it must leave alone, the decisions already made, and the commands for the checks. For reviews, repeat the read-only scope and testing limits in every brief. A worker sees none of this chat.
 
 If a part needs the result of another, start it when that one is done. Do not let two workers guess the same thing.
 
@@ -44,16 +48,20 @@ Answer a worker's question from the plan and the user's words. If those do not s
 
 If the user stopped a worker, do not start it again. Say in one or two sentences what is done and what is not, and wait for them.
 
+After an interruption, verify saved results and current files. Resume only missing work, respecting cancellations. Tell the user about unresolved blockers or lost evidence.
+
 ## 4. Join and check
 
-When every part is done, bring the workers' branches into your folder without committing (`git merge --squash`, or `git cherry-pick -n`), unless the user asked for commits. Run the project's checks yourself.
+For a review, keep the entire team read-only and skip integration. For implementation, once every part is done, bring the workers' branches into your folder without committing (`git merge --squash`, or `git cherry-pick -n`), unless the user asked for commits. Run the project's checks yourself.
 
-Then start one checker with `delegate_task`: `title` is "Checker" in the user's language, `isolation` is `"shared"`, `role` is `"review"`. The first line of `task` is `Read ${CLAUDE_SKILL_DIR}/checker.md and work by it.` The second is one plain sentence about what to check. After it: the user's request word for word, the plan, and how to run the result.
+Then start one checker with `delegate_task`: `title` is "Checker" in the user's language, `isolation` is `"shared"`, `role` is `"review"`. The first line of `task` is `Read ${CLAUDE_SKILL_DIR}/checker.md and work by it.` The second is one plain sentence about what to check.
 
-Send each real problem to the worker who owns that file, join the fix, and ask the same checker for one short second look. After that round tell the user what is still broken instead of starting another.
+Give the checker the user's request verbatim, approved plan, run instructions, limits and exact integrated version. Identify the snapshot by commit plus a content digest covering relevant staged, unstaged and new files, or an equivalent version ID. Keep worker findings and expected defects out of the first pass. After the independent reply, reconcile it with the workers' evidence. Send disputed claims to the same checker for comparison if needed.
+
+For a review, report verified findings without making fixes. For implementation, send each confirmed problem to its owner. After fixes, integrate them, rebuild as needed, rerun affected checks and ask the same checker for one recheck of the final version. Earlier evidence cannot certify changed behavior.
 
 ## 5. Report
 
-Say what works now, what was checked and how, what was not checked, and what the user should try by hand. Name the branches and worktrees that are left over.
+Report the version checked, commands or steps, outcomes, remaining problems, coverage gaps and interruptions. Include measured timing and usage when available. Mark missing data as unknown. Claim successful verification only for a current `Verification: complete` report with `Problems: 0` and supporting evidence. Say what works now and what to try by hand. Name the branches and worktrees that are left over.
 
 Never push, publish, delete someone's files or widen permissions without the user's yes. Three workers is the limit.

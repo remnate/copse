@@ -38,6 +38,10 @@ One agent leads, two or three do the work, and one checks the result at the end.
 - Answer its questions, write to it, or stop everyone from the same page.
 - Open the page from the button in the chat's header, or from the lead's card on the map.
 
+A finished task and a verified result have separate indicators. The checker reports the number of confirmed problems and how much it verified. Only a complete check with zero problems and a written result earns a green checker's card. A partial or blocked check, a missing report, or an older report without coverage stays unconfirmed or shows its specific limitation. Further worker activity calls for another check. The board uses task records and the checker's report. It cannot detect an edit made outside the team or validate the evidence itself.
+
+The lead gives the checker the agreed requirements and integrated version before sharing any findings. Each file and fix has one owner. The instructions limit process cleanup to the agent's own tasks and file transfers to authorized files, including retries. Technical isolation depends on the execution environment.
+
 The page follows chats that delegate work through T3 Code. Install the skill for your lead's provider. Both versions can coexist.
 
 ### Codex lead

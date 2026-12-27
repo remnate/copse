@@ -43,6 +43,10 @@ Replace the descriptions with concrete assignments. Use two workers by default. 
 
 ## Delegate the approved plan
 
+Define the user-visible outcome and how to check it. Assign a single owner to each shared file and fix. Agree on shared interfaces before parallel work. For changes, check the baseline and note existing failures without disturbing local edits.
+
+Keep these limits in every assignment and follow them yourself. Stop only processes you started for this task, using the original handle or a verified PID. Never kill by name or pattern. For authorized transfers, allow only named task files on every attempt, including retries. Exclude secrets and personal data from transfers and reports.
+
 Resolve `worker.md` and `checker.md` beside this SKILL.md. Use the actual absolute path in each task. T3 children receive only their brief. Copse identifies roles by the path.
 
 - Use `mode: "async"`. Match each worker's `title` exactly to its bold plan title. Use `role: "research"` for research, `"implementation"` for changes and `"review"` for reviewers. In review-only mode both workers independently review their assigned areas.
@@ -50,10 +54,16 @@ Resolve `worker.md` and `checker.md` beside this SKILL.md. Use the actual absolu
 - Start each worker's task with `Read <absolute path ending in ensemble/worker.md> and work by it.` On the next line state the assignment in the user's language. Include the goal, allowed files, constraints, decisions and checks. Never include the checker's path in a worker brief.
 - Start independent parts together. Wait for dependencies before assigning dependent work. Follow each tool result's `next`. End the turn when instructed and resume on notification. Never poll. Use `t3_thread_send` for follow-ups to the same participant. Respect cancellations. Ask the user when the approved plan does not resolve a consequential question.
 
+After an interruption, verify saved results and current files. Resume only missing work, respecting cancellations. Tell the user about unresolved blockers or lost evidence.
+
 ## Verify and report
 
 For implementation only, integrate the workers' changes without overwriting unrelated work. Bring worktree commits into the lead's working tree without committing the combined result unless authorized. Run the project's checks.
 
-After both workers (and any third) finish, launch one fresh checker via `delegate_task` using the researcher's target, `role: "review"`, `isolation: "shared"`, `mode: "async"` and a localized checker title. Start its task with `Read <absolute path ending in ensemble/checker.md> and work by it.` State the check on the next line. Include the original request, approved plan, scope, evidence and any restrictions on running tests.
+After both workers (and any third) finish, launch one fresh checker via `delegate_task` using the researcher's target, `role: "review"`, `isolation: "shared"`, `mode: "async"` and a localized checker title. Start its task with `Read <absolute path ending in ensemble/checker.md> and work by it.` State the check on the next line.
 
-For review only, reconcile disagreements, deduplicate and rank verified findings by impact. Stop after the report. For implementation, route confirmed problems to their owners, integrate their fixes and ask the same checker for one recheck. Report remaining issues, checks and gaps. Identify any branches and worktrees left over. Observe the user's limits on commits, publishing and permissions.
+Give the checker the request, approved plan, run instructions, limits and exact integrated version. Identify the snapshot by commit plus a content digest covering relevant staged, unstaged and new files, or an equivalent version ID. Keep worker findings and expected defects out of the first pass. After the independent reply, reconcile it with the workers' evidence. Send disputed claims to the same checker for comparison if needed.
+
+For review only, deduplicate and rank verified findings by impact. Stop after the report. For implementation, send each confirmed problem to its owner. After fixes, integrate them, rebuild as needed, rerun affected checks and ask the same checker for one recheck of the final version. Earlier evidence cannot certify changed behavior.
+
+Report the version checked, commands or steps, outcomes, remaining problems, coverage gaps and interruptions. Include measured timing and usage when available. Mark missing data as unknown. Claim successful verification only for a current `Verification: complete` report with `Problems: 0` and supporting evidence. Identify any branches and worktrees left over. Observe the user's limits on commits, publishing and permissions.

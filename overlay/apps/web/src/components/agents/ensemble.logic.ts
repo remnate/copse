@@ -28,6 +28,8 @@ export interface PlannedPart {
 
 export type EnsembleMemberState = "working" | "again" | "done" | "failed" | "stopped";
 
+type Verification = "complete" | "partial" | "blocked" | "unconfirmed" | "outdated";
+
 export interface EnsembleMember {
   /** The agent's chat, or its task while it has no chat here. */
   readonly key: string;
@@ -40,6 +42,8 @@ export interface EnsembleMember {
   readonly report: string | null;
   /** The number a checker put in its `Problems: N` line. */
   readonly problems: number | null;
+  /** Coverage of a finished check, independent of how many defects it found. */
+  readonly verification: Verification | null;
   readonly state: EnsembleMemberState;
   /** Oldest first: the first task, then each one the lead sent after it. */
   readonly tasks: ReadonlyArray<EnsembleTask>;
@@ -62,7 +66,8 @@ const MAX_BOARD_MESSAGES = 60;
 const ENSEMBLE_COMMAND = /^\s*[/$]ensemble\b[ \t]*/iu;
 const ROLE_FILE = /\bensemble\/(?:worker|checker)\.md\b/iu;
 const CHECKER_FILE = /\bensemble\/checker\.md\b/iu;
-const PROBLEMS_LINE = /^[\s*_#]*problems[\s*_]*:[\s*_]*(\d+)[^\n]*\n?/iu;
+const PROBLEMS_LINE = /^[\t *_#]*problems[\t *_]*:[\t *_]*(\d+)[\t *_]*(?:\r?\n|$)/iu;
+const VERIFICATION_LINE = /^verification:[ \t]*(complete|partial|blocked)[ \t]*(?:\r?\n|$)/iu;
 /** The line T3 Code puts before a task that names a role. */
 const ROLE_LINE = /^act as the \w+ sub-agent for this task\.\s*$/iu;
 /** The result T3 Code writes for a task that ended without an answer. */
@@ -82,10 +87,33 @@ function plainText(markdown: string): string {
     .trim();
 }
 
+function checkerReport(text: string) {
+  const count = PROBLEMS_LINE.exec(text.trimStart());
+  if (!count) return { problems: null, verification: "unconfirmed" as const, body: text };
+  const body = text.trimStart().slice(count[0].length);
+  const coverage = VERIFICATION_LINE.exec(body);
+  const evidence = body.slice(coverage?.[0].length ?? 0).trim();
+  const problems = Number(count[1]);
+  const level = coverage?.[1]?.toLowerCase();
+  const verification: Verification =
+    Number.isSafeInteger(problems) &&
+    plainText(evidence) &&
+    !PROBLEMS_LINE.test(evidence) &&
+    !VERIFICATION_LINE.test(evidence) &&
+    (level === "complete" || level === "partial" || level === "blocked")
+      ? level
+      : "unconfirmed";
+  return {
+    problems: Number.isSafeInteger(problems) ? problems : null,
+    verification,
+    body: evidence,
+  };
+}
+
 /** The opening paragraph, cut at a word. One that ends in a colon brings what it announces. */
 export function excerpt(markdown: string): string {
   let text = "";
-  for (const block of markdown.replace(PROBLEMS_LINE, "").split(PARAGRAPH_END)) {
+  for (const block of checkerReport(markdown).body.split(PARAGRAPH_END)) {
     text = `${text} ${plainText(block)}`.trim();
     if (text.length > 0 && !text.endsWith(":")) break;
   }
@@ -188,20 +216,42 @@ function runReport(chat: Pick<EnsembleChat, "messages">, run: EnsembleChat["runs
 const taskResult = ({ result }: EnsembleTask) =>
   result === null || NO_ANSWER.test(result) ? null : result;
 
-/**
- * What the latest task asked and what came back. The lead's records shorten both once a task has
- * ended, so the agent's own chat goes first.
- */
-function memberWords(latest: EnsembleTask, chat: EnsembleChat | undefined) {
-  if (chat === undefined) return { prompt: latest.prompt, result: taskResult(latest) };
-  const sent = chat.messages.findLast(
-    (message) => message.role === "user" && message.senderThreadId === latest.threadId,
-  );
-  const reports = chat.runs.flatMap((run) => runReport(chat, run) ?? []);
-  return {
-    prompt: sent?.text ?? latest.prompt,
-    result: latest.completedAt === null ? null : (reports.at(-1)?.text ?? taskResult(latest)),
-  };
+/** Only expand a compacted report from the run belonging to this task. */
+function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | undefined) {
+  const latest = tasks.at(-1)!;
+  const result = latest.completedAt === null ? null : taskResult(latest);
+  if (chat === undefined) return { prompt: latest.prompt, result };
+  // T3 tags follow-up runs with the task ID. Only the initial task can own an untagged first run.
+  const first = chat.runs[0];
+  const initial =
+    tasks.length === 1 &&
+    first &&
+    first.delegatedTaskId === undefined &&
+    first.startedAt !== null &&
+    latest.startedAt !== null &&
+    DateTime.toEpochMillis(first.startedAt) >= DateTime.toEpochMillis(latest.startedAt);
+  const run =
+    chat.runs.findLast((candidate) => candidate.delegatedTaskId === latest.id) ??
+    (initial ? first : undefined);
+  const sent = run
+    ? chat.messages.find((message) => message.id === run.userMessageId)
+    : tasks.length === 1 &&
+      chat.messages.find(
+        (message) => message.role === "user" && message.senderThreadId === latest.threadId,
+      );
+  const prompt = (sent && sent.text) || latest.prompt;
+  if (
+    !run ||
+    latest.completedAt === null ||
+    (latest.result !== null && NO_ANSWER.test(latest.result))
+  ) {
+    return { prompt, result };
+  }
+  // The task summary can arrive before the child chat catches up to the final answer.
+  if (result && !latest.resultOmitted && PROBLEMS_LINE.test(result.trimStart())) {
+    return { prompt, result };
+  }
+  return { prompt, result: runReport(chat, run)?.text ?? result };
 }
 
 /** The agents the lead gave work to, in the order they started. */
@@ -216,17 +266,17 @@ export function ensembleMembers(
     if (tasks === undefined) byKey.set(key, [task]);
     else tasks.push(task);
   }
-  return [...byKey].map(([key, tasks]) => {
+  const members = [...byKey].map(([key, tasks]): EnsembleMember => {
     const first = tasks[0]!;
-    const latest = tasks.at(-1)!;
     const memberChat = chats.get(key);
     // The lead's record of an ended task can come without its text.
     const checker =
       tasks.some((task) => CHECKER_FILE.test(task.prompt)) ||
       memberChat?.messages.some(({ role, text }) => role === "user" && CHECKER_FILE.test(text)) ===
         true;
-    const { prompt, result } = memberWords(latest, memberChat);
-    const problems = checker ? PROBLEMS_LINE.exec(result ?? "")?.[1] : undefined;
+    const { prompt, result } = memberWords(tasks, memberChat);
+    const state = memberState(tasks);
+    const check = checker && state === "done" ? checkerReport(result ?? "") : null;
     return {
       key,
       threadId: first.childThreadId,
@@ -234,11 +284,37 @@ export function ensembleMembers(
       checker,
       brief: taskBrief(prompt),
       report: result === null ? null : excerpt(result) || null,
-      problems: problems === undefined ? null : Number(problems),
-      state: memberState(tasks),
+      problems: check?.problems ?? null,
+      verification: check?.verification ?? null,
+      state,
       tasks,
     };
   });
+  // A worker can be sent back for fixes in the same thread after a successful review.
+  let lastWork = -Infinity;
+  for (const member of members) {
+    if (member.checker) continue;
+    const end = member.tasks.at(-1)!.completedAt;
+    lastWork = end === null ? Infinity : Math.max(lastWork, DateTime.toEpochMillis(end));
+  }
+  return members.map((member) => {
+    const start = member.tasks.at(-1)!.startedAt;
+    return member.verification !== null &&
+      start !== null &&
+      lastWork > DateTime.toEpochMillis(start)
+      ? { ...member, verification: "outdated" }
+      : member;
+  });
+}
+
+/** Completion of a chat alone says nothing about the quality of the result. */
+export function memberTone(member: EnsembleMember) {
+  if (isMemberActive(member)) return "working";
+  if (member.state === "stopped") return "idle";
+  if (member.state === "failed" || (member.problems ?? 0) > 0) return "failed";
+  if (member.checker && (member.verification !== "complete" || member.problems !== 0))
+    return "unverified";
+  return "done";
 }
 
 export const isMemberActive = (member: Pick<EnsembleMember, "state">): boolean =>

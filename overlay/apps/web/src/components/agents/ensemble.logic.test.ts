@@ -12,6 +12,7 @@ import {
   isEnsembleChat,
   latestWords,
   memberTiming,
+  memberTone,
   plannedParts,
   questionText,
   taskBrief,
@@ -452,4 +453,144 @@ it("measures from the first run to the last end", () => {
   });
   expect(ensembleTiming({ runs }, true)?.completedAt).toBeNull();
   expect(ensembleTiming({ runs: [] }, true)).toBeNull();
+});
+
+describe("checker evidence", () => {
+  const checked = "Problems: 0\nVerification: complete\n\nThe fresh build passed.";
+  const finding = "Problems: 2\nVerification: complete\n\nTwo broken paths.";
+  const review = (result: string | null, input: Partial<EnsembleTask> = {}) =>
+    task({
+      childThreadId: dataAgent,
+      threadId: lead,
+      status: "completed",
+      prompt: CHECKER + "Test it.",
+      completedAt: at(5),
+      result,
+      ...input,
+    });
+  const recheck = (result: string | null) =>
+    review(result, {
+      id: "again" as EnsembleTask["id"],
+      prompt: "Check the fix.",
+      startedAt: at(7),
+      completedAt: at(9),
+    });
+  const oldRun = run("first", "q1", 0, 5);
+  const oldAnswer = message({ id: "answer", role: "assistant", text: checked, runId: oldRun.id });
+  const staleChat = chat({ runs: [oldRun], messages: [oldAnswer] });
+
+  it.each([
+    [null, null, "unconfirmed"],
+    ["Child task ended with status completed.", null, "unconfirmed"],
+    ["I couldn't run the tests.", null, "unconfirmed"],
+    ["Problems: 0\n\nNo test access.", 0, "unconfirmed"],
+    ["Problems: 0.5\nVerification: complete\n\nBad count.", null, "unconfirmed"],
+    ["Problems: 0\nVerification: complete", 0, "unconfirmed"],
+    ["Problems: 0\nVerification: complete-ish\n\nMaybe.", 0, "unconfirmed"],
+    ["Problems: 0\nVerification: partial\n\nSkipped mobile.", 0, "partial"],
+    ["Problems: 0\r\nVerification: blocked\r\n\r\nNo access.", 0, "blocked"],
+    ["Problems: 1\nVerification: partial\n\nA crash.", 1, "partial"],
+    [checked, 0, "complete"],
+    [finding, 2, "complete"],
+  ] as const)("reads %s conservatively", (result, problems, verification) => {
+    expect(ensembleMembers({ subagents: [review(result)] })[0]).toMatchObject({
+      problems,
+      verification,
+    });
+  });
+
+  it("only marks a complete check with zero issues as successful", () => {
+    const tone = (result: string | null, input?: Partial<EnsembleTask>) =>
+      memberTone(ensembleMembers({ subagents: [review(result, input)] })[0]!);
+    expect(tone(null)).toBe("unverified");
+    expect(tone("Problems: 0\n\nLooks good.")).toBe("unverified");
+    expect(tone("Problems: 0\nVerification: blocked\n\nNo access.")).toBe("unverified");
+    expect(tone("Problems: 1\nVerification: partial\n\nA crash.")).toBe("failed");
+    expect(tone(checked)).toBe("done");
+    expect(tone(finding)).toBe("failed");
+    expect(tone(checked, { status: "failed" })).toBe("failed");
+    expect(tone(checked, { status: "cancelled" })).toBe("idle");
+    expect(tone(checked, { status: "running", completedAt: null })).toBe("working");
+  });
+
+  it("shows the evidence in the excerpt", () => {
+    expect(excerpt(checked)).toBe("The fresh build passed.");
+    expect(excerpt("Verification: complete\n\nOrdinary text.")).toContain("Verification: complete");
+  });
+
+  it("uses the latest task even when the child chat is behind", () => {
+    const [current] = ensembleMembers(
+      { subagents: [review(checked), recheck(finding)] },
+      new Map([[dataAgent, staleChat]]),
+    );
+    expect(current).toMatchObject({
+      problems: 2,
+      report: "Two broken paths.",
+      brief: "Check the fix.",
+    });
+  });
+
+  it("keeps the current result when earlier task records are absent", () => {
+    const [current] = ensembleMembers(
+      { subagents: [review(null, { startedAt: at(7), completedAt: at(9) })] },
+      new Map([[dataAgent, staleChat]]),
+    );
+    expect(current).toMatchObject({ problems: null, report: null, verification: "unconfirmed" });
+  });
+
+  it("does not replace a final verdict with an earlier message in the same chat", () => {
+    const [current] = ensembleMembers(
+      { subagents: [review(finding)] },
+      new Map([[dataAgent, staleChat]]),
+    );
+    expect(current).toMatchObject({ problems: 2, report: "Two broken paths." });
+  });
+
+  it("does not reuse an old answer when the latest run has no report", () => {
+    const latest = recheck(null);
+    const child = chat({
+      ...staleChat,
+      runs: [oldRun, { ...run("second", "q2", 7, 9), delegatedTaskId: latest.id }],
+    });
+    for (const snapshot of [staleChat, child]) {
+      const [current] = ensembleMembers(
+        { subagents: [review(checked), latest] },
+        new Map([[dataAgent, snapshot]]),
+      );
+      expect(current).toMatchObject({ problems: null, report: null, verification: "unconfirmed" });
+    }
+  });
+
+  it("restores a compacted recheck only from its own run", () => {
+    const latest = recheck(null);
+    const second = { ...run("second", "q2", 7, 9), delegatedTaskId: latest.id };
+    const child = chat({
+      runs: [oldRun, second, run("other", "unrelated", 10, 12)],
+      messages: [
+        oldAnswer,
+        message({ id: "secondAnswer", role: "assistant", text: finding, runId: second.id }),
+        message({ id: "otherAnswer", role: "assistant", text: checked, runId: "other" as never }),
+      ],
+    });
+    const [current] = ensembleMembers(
+      { subagents: [review(checked), latest] },
+      new Map([[dataAgent, child]]),
+    );
+    expect(current).toMatchObject({ problems: 2, report: "Two broken paths." });
+  });
+
+  it("requires a fresh check after later worker activity", () => {
+    const work = task({
+      childThreadId: screenAgent,
+      startedAt: at(6),
+      completedAt: at(7),
+      status: "completed",
+    });
+    expect(ensembleMembers({ subagents: [review(checked), work] })[0]?.verification).toBe(
+      "outdated",
+    );
+    expect(
+      ensembleMembers({ subagents: [review(checked), work, recheck(checked)] })[0]?.verification,
+    ).toBe("complete");
+  });
 });
