@@ -2893,8 +2893,11 @@ index 11e979607a..e850ab0ea8 100644
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -1,3 +1,12 @@
+@@ -1,3 +1,15 @@
  {
++  "1a386f74bd32dd9a": "Отменить в очереди",
++  "30b6789058ab0009": "Часть истории задач недоступна.",
++  "b6d80601cb146619": "Повторить загрузку истории",
 +  "585902b2813c9453": "Остановка не подтверждена",
 +  "d08276ddff545753": "Нет оценки",
 +  "2f66f40c1181a299": "Частично",

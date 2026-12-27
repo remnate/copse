@@ -1,6 +1,9 @@
 import { resolveSubagentStopTarget } from "@t3tools/client-runtime/state/thread-subagents";
 import type { NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 
 import type { EnsembleTask } from "./ensemble.logic";
 
@@ -9,6 +12,7 @@ export function currentTask(tasks: ReadonlyArray<EnsembleTask>): EnsembleTask {
   return (
     tasks.findLast(({ status }) => status === "running" || status === "waiting") ??
     tasks.findLast(({ status }) => status === "pending") ??
+    tasks.findLast(({ status }) => status === "idle") ??
     tasks.at(-1)!
   );
 }
@@ -22,6 +26,32 @@ export function remoteStopPending(task: EnsembleTask): boolean {
       (remote.stoppedThere !== true &&
         (task.status === "cancelled" || task.status === "interrupted")))
   );
+}
+
+/** T3 stops retrying even if a link disappears or a stop is permanently refused.
+ * Only the remote run's own terminal result proves it ended there. */
+export function remoteStopState(tasks: ReadonlyArray<EnsembleTask>) {
+  const task = currentTask(tasks);
+  if (remoteStopPending(task)) return "pending";
+  if (
+    task.remoteChild !== undefined &&
+    (task.status === "cancelled" || task.status === "interrupted") &&
+    (task.remoteResultRunId === undefined || (task.remoteChild.stopCount ?? 0) > 0)
+  )
+    return "unconfirmed";
+  return null;
+}
+
+type QueueRun = Pick<OrchestrationV2Run, "id" | "status" | "queueHeld" | "delegatedTaskId">;
+
+/** thread.stop intentionally holds queued work. Cancel only by a separate explicit action. */
+export function heldRunTarget(tasks: ReadonlyArray<EnsembleTask>, runs?: ReadonlyArray<QueueRun>) {
+  const task = currentTask(tasks);
+  if (task.status !== "idle" || task.childThreadId === null || !runs) return null;
+  const matches = runs.filter(
+    (run) => run.delegatedTaskId === task.id && run.status === "queued" && run.queueHeld === true,
+  );
+  return matches.length === 1 ? { threadId: task.childThreadId, runId: matches[0]!.id } : null;
 }
 
 type StopInput = { readonly threadId: ThreadId; readonly subagentId?: NodeId };

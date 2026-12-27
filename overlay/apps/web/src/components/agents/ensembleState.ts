@@ -4,7 +4,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useState } from "react";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -16,15 +16,12 @@ import {
 } from "../../state/threads";
 import { ensembleMembers, guardCommand, hasEnsemble, type EnsembleMember } from "./ensemble.logic";
 
-interface HistoryPage {
-  readonly threadId: ScopedThreadRef["threadId"];
-  readonly cursor: string;
-  readonly workAnchorId?: string;
-  readonly gapSeamItemId?: string;
-}
+import { createHistoryLoader, type HistoryPage } from "./ensembleHistory";
+
 type BoardThread = ThreadStructure & { readonly historyIncomplete?: boolean };
 export interface EnsembleSnapshot {
-  readonly page?: HistoryPage;
+  readonly pages: readonly HistoryPage[];
+  readonly retryHistory?: () => void;
   readonly lead: BoardThread;
   readonly members: ReadonlyArray<EnsembleMember>;
   /** The agents' chats and rows by member key; a chat still loading is absent. */
@@ -35,7 +32,7 @@ export interface EnsembleSnapshot {
 const ensembleAtomFamily = Atom.family((key: string) => {
   const ref = parseThreadKey(key);
   return Atom.make((get): EnsembleSnapshot | null => {
-    let page: HistoryPage | undefined;
+    const pages: HistoryPage[] = [];
     const read = (target: ScopedThreadRef): BoardThread | undefined => {
       const projection = get(environmentThreadDetails.quietThreadAtom(target))?.projection;
       if (!projection) return;
@@ -43,14 +40,11 @@ const ensembleAtomFamily = Atom.family((key: string) => {
       const gap = history.gaps?.[0];
       const anchor = projection.turnItems.find((item) => item.deferredWork !== undefined);
       const incomplete = Boolean(gap || anchor || history.hasMoreHistory);
-      if (!page && !history.loading && !history.error) {
-        const threadId = target.threadId;
-        if (anchor?.deferredWork)
-          page = { threadId, workAnchorId: anchor.id, cursor: anchor.deferredWork.cursor };
-        else if (gap) page = { threadId, gapSeamItemId: gap.seamItemId, cursor: gap.cursor };
-        else if (history.hasMoreHistory && history.historyCursor)
-          page = { threadId, cursor: history.historyCursor };
-      }
+      if (anchor?.deferredWork)
+        pages.push({ ...target, workAnchorId: anchor.id, cursor: anchor.deferredWork.cursor });
+      else if (gap) pages.push({ ...target, gapSeamItemId: gap.seamItemId, cursor: gap.cursor });
+      else if (history.hasMoreHistory && history.historyCursor)
+        pages.push({ ...target, cursor: history.historyCursor });
       // The projection normally omits stdout. Resolve only potentially relevant
       // guarded commands and compacted task descriptions, never the entire work log.
       const expanded = new Map<string, ThreadStructure["subagents"][number]>();
@@ -132,7 +126,7 @@ const ensembleAtomFamily = Atom.family((key: string) => {
       members: ensembleMembers(lead, chats),
       chats,
       shells,
-      ...(page ? { page } : {}),
+      pages,
     };
   }).pipe(Atom.withLabel(`web-ensemble:${key}`));
 });
@@ -141,31 +135,32 @@ const ensembleAtomFamily = Atom.family((key: string) => {
 export function useEnsemble(leadRef: ScopedThreadRef): EnsembleSnapshot | null {
   const snapshot = useAtomValue(ensembleAtomFamily(threadKey(leadRef)));
   const load = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
-  const request = useEffectEvent((page: HistoryPage) => {
-    const { workAnchorId, gapSeamItemId, threadId } = page;
-    void load({
-      environmentId: leadRef.environmentId,
-      input: {
-        threadId,
-        ...(workAnchorId
-          ? { workAnchorId }
-          : gapSeamItemId
-            ? { gapSeamItemId }
-            : { throughStart: true }),
-      },
-    });
-  });
-  const requested = useRef(new Set<string>());
-  const page = snapshot?.page;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expand each server history cursor once while its board is mounted.
+  const [blocked, setBlocked] = useState(false);
+  const [loader] = useState(() => createHistoryLoader(setBlocked));
+  const pages = snapshot?.pages;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep server history requests in sync with the gaps visible on this board.
   useEffect(() => {
-    if (!page) return;
-    const key = JSON.stringify([leadRef.environmentId, page.threadId, page.cursor]);
-    if (requested.current.has(key)) return;
-    requested.current.add(key);
-    request(page);
-  }, [page, leadRef.environmentId]);
-  return snapshot;
+    loader.sync(pages ?? [], ({ environmentId, threadId, workAnchorId, gapSeamItemId }, signal) =>
+      load(
+        {
+          environmentId,
+          input: {
+            threadId,
+            ...(workAnchorId
+              ? { workAnchorId }
+              : gapSeamItemId
+                ? { gapSeamItemId }
+                : { throughStart: true }),
+          },
+        },
+        { signal },
+      ),
+    );
+  }, [pages, loader, load]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release outstanding requests and retry timers when the board closes.
+  useEffect(() => loader.dispose, [loader]);
+  return snapshot && blocked ? { ...snapshot, retryHistory: loader.retry } : snapshot;
 }
 
 const hasEnsembleAtomFamily = Atom.family((key: string) =>
