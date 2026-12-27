@@ -10,12 +10,13 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 
-def git(*args, data=None):
+def git(*args, data=None, env=None):
     return subprocess.run(
-        ["git", "--no-optional-locks", *args], input=data, stdout=subprocess.PIPE, check=True
+        ["git", "--no-optional-locks", *args], input=data, stdout=subprocess.PIPE, check=True, env=env
     ).stdout
 
 
@@ -50,6 +51,56 @@ def snapshot():
     return digest.hexdigest()
 
 
+def validate_copse_sources(cache, version, overlay, patch):
+    # Reproduce build.sh in a disposable index and object database. No writes to the cache.
+    require(cache.resolve() == cache and (cache / ".git").is_dir(), "invalid Copse cache")
+    with tempfile.TemporaryDirectory() as directory:
+        objects = Path(directory, "objects")
+        objects.mkdir()
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory, "index")),
+                   GIT_OBJECT_DIRECTORY=str(objects),
+                   GIT_ALTERNATE_OBJECT_DIRECTORIES=str(cache / ".git/objects"))
+
+        def cached(*args, data=None):
+            return git("-C", str(cache), *args, data=data, env=env)
+
+        require(cached("rev-parse", "HEAD") == cached("rev-parse", f"refs/tags/v{version}^{{commit}}"),
+                "wrong upstream version in Copse cache")
+        cached("read-tree", "HEAD")
+        paths = b"".join(os.fsencode(p.relative_to(overlay)) + b"\0" for p in overlay.rglob("*")
+                         if p.is_file() or p.is_symlink())
+        if paths:
+            cached("--literal-pathspecs", f"--work-tree={overlay}", "add", "-f",
+                   "--pathspec-from-file=-", "--pathspec-file-nul", data=paths)
+        cached("apply", "--cached", data=patch.read_bytes())
+        try:
+            cached("update-index", "--refresh")
+        except subprocess.CalledProcessError as error:
+            raise ValueError("stale Copse cache; rebuild from the current snapshot") from error
+        require(not cached("ls-files", "--others", "--exclude-standard", "-z"),
+                "unexpected sources in Copse cache; rebuild before checking")
+
+
+def check_outputs():
+    root = Path.cwd()
+    version_file, overlay, patch = root / "UPSTREAM_VERSION", root / "overlay", root / "patches/hooks.patch"
+    hidden = set()
+    # Ignored output directories must not provide old test suites. Keep dependencies visible.
+    for raw in git("ls-files", "--ignored", "--others", "--directory", "--exclude-standard", "-z").split(b"\0"):
+        path = Path(os.fsdecode(raw))
+        if path.name in (".build", "dist") and "node_modules" not in path.parts:
+            hidden.add(path)
+    if version_file.is_file() and overlay.is_dir() and patch.is_file():
+        version = version_file.read_text().strip()
+        require(re.fullmatch(r"[a-zA-Z0-9._+-]+", version), "invalid upstream version")
+        cache = root / ".build" / f"t3code-{version}"
+        if cache.exists():
+            validate_copse_sources(cache, version, overlay, patch)
+            hidden.discard(Path(".build"))
+            hidden.update(p.relative_to(root) for p in cache.parent.iterdir() if p != cache)
+    return sorted(str(p) for p in hidden)
+
+
 def normalize(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
@@ -72,10 +123,18 @@ def read_plan(filename):
     require(isinstance(plan.get("private"), list) and
             all(isinstance(term, str) and term.strip() for term in plan["private"]),
             "list private terms explicitly, even when empty")
+    for part in plan["parts"]:
+        require(isinstance(part, dict), "invalid part")
+        # Legacy plans can have an observer with no assigned changes.
+        writer = part.get("files") or part.get("fixes") or part.get("commit") is not None
+        role = part.setdefault("role", "writing" if writer else "read-only")
+        require(role in ("writing", "read-only"), "expected a writing or read-only role")
+        if role == "read-only":
+            require(part.get("commit") is None and not part.get("fixes"),
+                    "read-only parts cannot supply commits or own fixes")
     for key in ("owner", "files", "fixes"):
         seen = set()
         for part in plan["parts"]:
-            require(isinstance(part, dict), "invalid part")
             items = [part.get(key)] if key == "owner" else part.get(key, [])
             require(isinstance(items, list), "expected a list of " + key)
             for item in items:
@@ -83,36 +142,65 @@ def read_plan(filename):
                 if key == "files":
                     require(not Path(item).is_absolute() and ".." not in Path(item).parts
                             and item == str(Path(item)) and item != ".", "invalid project path")
+                    if part["role"] == "read-only":
+                        continue  # Readers can inspect a writer's files.
                 identity = item if key == "files" else normalize(item)
                 require(identity not in seen, "duplicate " + key + " in handoff")
                 seen.add(identity)
     return plan
 
 
-def check_batch(plan, apply):
+def batch_key(plan, filename):
+    # Bind the receipt to this plan and the assignments, without storing private terms.
+    parts = [{k: v for k, v in part.items() if k != "commit"} for part in plan["parts"]]
+    identity = [str(Path(filename).resolve()), plan["base"], parts]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def check_batch(plan, receipt=None, filename=None):
     base = plan.get("base")
     require(base == git("rev-parse", "HEAD").decode().strip(), "base changed; reconcile the batch")
-    patches = []
+    previous = {}
+    if receipt is not None:
+        key = batch_key(plan, filename)
+        if git("status", "--porcelain", "--untracked-files=all"):
+            saved = json.loads(receipt.read() or b"{}")
+            require(saved.get("plan") == key and saved.get("tree") == git("write-tree").strip().decode(),
+                    "index differs from this plan's last staged batch")
+            require(not git("diff", "--name-only", "-z") and
+                    not git("ls-files", "--others", "--exclude-standard", "-z"),
+                    "preserve unstaged or untracked changes")
+            previous = saved["tips"]
+
+    patches, tips = [], {}
     for part in plan["parts"]:
+        if part["role"] == "read-only":
+            continue
         tip = part.get("commit")
-        if tip is None and not apply:
+        if tip is None and receipt is None:
             continue  # Before delegation only ownership and the base are known.
         require(isinstance(tip, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tip),
                 "expected full worker commit IDs")
-        git("merge-base", "--is-ancestor", base, tip)
+        owner = part["owner"]
+        tips[owner] = tip
+        start = previous.get(owner, base)
+        git("merge-base", "--is-ancestor", start, tip)
         for subject in git("log", "--format=%s", base + ".." + tip).decode().splitlines():
             check_title(subject, plan["private"])
         diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"]
         changed = git(*diff, "--name-only", "-z", base, tip, "--").decode().split("\0")
         require(set(changed) - {""} <= set(part.get("files", [])), "change outside assigned files")
-        patches.append(git(*diff, "--binary", base, tip, "--"))
-    if apply:
-        require(not git("status", "--porcelain", "--untracked-files=all"),
-                "preserve local changes; integrate into a clean checkout")
+        if receipt is not None and tip != start:
+            patches.append(git(*diff, "--binary", start, tip, "--"))
+    if receipt is not None:
         patch = b"".join(patches)
-        require(patch, "empty batch")
+        require(patch, "no new changes to integrate")
         git("apply", "--index", "--check", data=patch)
         git("apply", "--index", data=patch)
+        tree = git("write-tree").strip().decode()
+        receipt.seek(0)
+        receipt.write(json.dumps(dict(plan=key, tree=tree, tips=tips)).encode())
+        receipt.truncate()
 
 
 def main():
@@ -131,20 +219,23 @@ def main():
     elif args.action == "verify":
         require(args.digest == snapshot(), "snapshot changed before the check")
         require(args.command and sys.argv[3] == "--", "expected -- COMMAND")
-        subprocess.run([sys.executable, "-I", Path(__file__).with_name("ensemble-run.py"), "run", "--",
-                        *args.command], check=True)
+        hidden = check_outputs()
+        flags = ["--hide-output=" + path for path in hidden]
+        subprocess.run([sys.executable, "-I", Path(__file__).with_name("ensemble-run.py"), "run",
+                        *flags, "--", *args.command], check=True)
         require(args.digest == snapshot(), "snapshot changed during the check")
+        require(hidden == check_outputs(), "build outputs changed during the check")
         print("Verified snapshot", args.digest)
     elif args.action == "title":
         check_title(sys.stdin.read(), read_plan(args.plan)["private"])
     elif args.action == "plan":
-        check_batch(read_plan(args.plan), False)
+        check_batch(read_plan(args.plan))
     else:
         # Cooperating leads take turns. Recheck base, ownership and cleanliness *inside* the lock.
         lock = Path(os.fsdecode(git("rev-parse", "--git-path", "copse-integration.lock").strip()))
-        with os.fdopen(os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "wb") as fd:
+        with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            check_batch(read_plan(args.plan), True)
+            check_batch(read_plan(args.plan), fd, args.plan)
         print("Batch staged. Run the integrated checks before committing.")
 
 

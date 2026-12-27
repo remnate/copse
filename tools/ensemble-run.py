@@ -29,14 +29,15 @@ def refuse(error):
     raise error
 
 
-def masks(project):
+def masks(project, hidden):
     # Mask existing private files and host sockets, including those in subprojects.
     for root, dirs, files in os.walk(project, onerror=refuse):
         for name in dirs[:] + files:
             path = Path(root, name)
             mode = path.lstat().st_mode
+            hide = str(path.relative_to(project)) in hidden
             if stat.S_ISLNK(mode):
-                if sensitive(name):
+                if hide or sensitive(name):
                     raise ValueError(f"private symlink in project: {path}")
                 continue
             # A dependency loader or settings route can be named credentials.mjs or *.secrets.tsx.
@@ -45,7 +46,8 @@ def masks(project):
                 ("node_modules" in path.parts and path.suffix in {".js", ".cjs", ".mjs", ".ts"})
                 or ("routes" in path.parts and path.suffix in {".tsx", ".jsx"})
             )
-            if not sensitive(name, source_module=source) and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            if not hide and not sensitive(name, source_module=source) and (
+                    stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 continue
             target = "/work/" + str(path.relative_to(project))
             if stat.S_ISDIR(mode):
@@ -55,7 +57,7 @@ def masks(project):
                 yield from ("--ro-bind", "/dev/null", target)
 
 
-def run(project, command):
+def run(project, command, hidden=()):
     bwrap = shutil.which("bwrap", path=os.defpath)
     if sys.platform != "linux" or not bwrap:
         raise ValueError("run needs Linux and bubblewrap with --tmp-overlay support")
@@ -68,7 +70,7 @@ def run(project, command):
         "--tmpfs", "/tmp", "--dir", "/tmp/home", "--ro-bind", "/usr", "/usr",
         "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
         "--ro-bind-try", "/lib64", "/lib64", "--overlay-src", str(project),
-        "--tmp-overlay", "/work", *masks(project), "--chdir", "/work", "--", *command,
+        "--tmp-overlay", "/work", *masks(project, set(hidden)), "--chdir", "/work", "--", *command,
     ]
     env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp/home", "LANG": "C.UTF-8", "CI": "true"}
     return subprocess.run(args, stdin=subprocess.DEVNULL, env=env).returncode
@@ -143,6 +145,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     modes = cli.add_subparsers(dest="mode", required=True)
     test = modes.add_parser("run", help="Linux only, from the project root")
+    test.add_argument("--hide-output", action="append", default=[], help=argparse.SUPPRESS)
     test.add_argument("command", nargs=argparse.REMAINDER)
     bundle = modes.add_parser("pack", help="prepare a tar locally, never upload")
     bundle.add_argument("--expect", help="require this approved SHA-256 on every retry")
@@ -155,7 +158,7 @@ def main():
             raise ValueError("choose a project below or outside the home directory")
         if args.mode == "run":
             cmd = args.command
-            return run(project, cmd[1:] if cmd[:1] == ["--"] else cmd)
+            return run(project, cmd[1:] if cmd[:1] == ["--"] else cmd, args.hide_output)
         return pack(project, args.output, args.files, args.expect)
     except (OSError, ValueError, tarfile.TarError) as error:
         cli.error(str(error))
