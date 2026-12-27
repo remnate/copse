@@ -119,7 +119,9 @@ function observedCheck(
     incompleteHistory(chat) ||
     !run ||
     !digest ||
+    run.status !== "completed" ||
     run.completedAt === null ||
+    run.id !== chat.runs.at(-1)?.id ||
     SNAPSHOT_LINE.exec(prompt)?.[1] !== digest
   )
     return false;
@@ -141,11 +143,22 @@ function observedCheck(
     return false;
   const command = guardCommand(last.input);
   if (command?.[1] !== digest || command[2] !== expected) return false;
-  // Claude omits a successful exit code. Require the actual helper's last line in that case.
   if (last.exitCode !== undefined) return last.exitCode === 0;
+  // Older helpers wrote diagnostics to stderr. Claude appends that stream after stdout.
+  // Accept only the matching final receipt and narrowly recognized trailing Node warnings.
+  if (!last.output || last.outputOmitted) return false;
+  const lines = last.output.trimEnd().split(/\r?\n/u);
+  const marker = lines.findLastIndex((line) => line.startsWith("Verified snapshot "));
   return (
-    !last.outputOmitted &&
-    last.output?.trimEnd().split(/\r?\n/u).at(-1) === "Verified snapshot " + digest
+    marker >= 0 &&
+    lines[marker] === "Verified snapshot " + digest &&
+    lines
+      .slice(marker + 1)
+      .every((line) =>
+        /^(?:\(node:\d+\) (?:\[[\w_]+\] )?\w*Warning: .*|\(Use .+--trace-warnings .+ to show where the warning was created\)|\s*)$/u.test(
+          line,
+        ),
+      )
   );
 }
 
@@ -288,20 +301,34 @@ function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | un
   const latest = currentTask(tasks);
   const result = latest.completedAt === null ? null : taskResult(latest);
   if (chat === undefined) return { prompt: latest.prompt, result, run: undefined };
-  // T3 tags follow-up runs with the task ID. Only the initial task can own an untagged first run.
-  const first = chat.runs[0];
-  const initial =
-    tasks.length === 1 &&
-    first &&
-    first.delegatedTaskId === undefined &&
-    first.startedAt !== null &&
-    latest.startedAt !== null &&
-    DateTime.toEpochMillis(first.startedAt) >= DateTime.toEpochMillis(latest.startedAt);
-  const run =
-    chat.runs.findLast((candidate) => candidate.delegatedTaskId === latest.id) ??
-    (initial ? first : undefined);
-  const sent = run
-    ? chat.messages.find((message) => message.id === run.userMessageId)
+  // Restarts can continue an untagged original run without creating a new task.
+  // Keep the assignment from the original message and the evidence from its last attempt.
+  const owned = new Set<string>();
+  let assignment: EnsembleChat["runs"][number] | undefined;
+  let run: EnsembleChat["runs"][number] | undefined;
+  for (const candidate of chat.runs) {
+    const parent =
+      candidate.restartContinuationOfRunId ??
+      candidate.manualContinuationOfRunId ??
+      candidate.usageLimitContinuationOfRunId;
+    const initial =
+      candidate === chat.runs[0] &&
+      latest === tasks[0] &&
+      parent === undefined &&
+      candidate.startedAt !== null &&
+      latest.startedAt !== null &&
+      DateTime.toEpochMillis(candidate.startedAt) >= DateTime.toEpochMillis(latest.startedAt);
+    const belongs =
+      candidate.delegatedTaskId !== undefined
+        ? candidate.delegatedTaskId === latest.id
+        : initial || (parent !== undefined && owned.has(parent));
+    if (!belongs) continue;
+    owned.add(candidate.id);
+    assignment ??= candidate;
+    run = candidate;
+  }
+  const sent = assignment
+    ? chat.messages.find((message) => message.id === assignment.userMessageId)
     : tasks.length === 1 &&
       chat.messages.find(
         (message) => message.role === "user" && message.senderThreadId === latest.threadId,
@@ -334,6 +361,15 @@ export function ensembleMembers(
     if (tasks === undefined) byKey.set(key, [task]);
     else tasks.push(task);
   }
+  const partial =
+    incompleteHistory({
+      historyIncomplete: chat.historyIncomplete === true,
+      turnItems: chat.turnItems ?? [],
+    }) ||
+    [...byKey.keys()].some((key) => {
+      const child = chats.get(key);
+      return !child || incompleteHistory(child);
+    });
   const members = [...byKey].map(([key, tasks]): EnsembleMember => {
     const first = tasks[0]!;
     const memberChat = chats.get(key);
@@ -347,10 +383,10 @@ export function ensembleMembers(
     ];
     const compact = first.promptOmitted || !first.prompt;
     const roleMissing = compact && !roles.some((text) => ROLE_FILE.test(text));
-    const compactCount =
-      roleMissing && currentTask(tasks).resultOmitted
-        ? /^problems:\s*(\d+)\s+verification:/iu.exec(result?.trimStart() ?? "")?.[1]
-        : undefined;
+    const summary = currentTask(tasks);
+    const compactCount = summary.resultOmitted
+      ? /^problems:\s*(\d+)\s+verification:/iu.exec(summary.result?.trimStart() ?? "")?.[1]
+      : undefined;
     const checker =
       roles.some((text) => CHECKER_FILE.test(text)) ||
       (roleMissing &&
@@ -374,11 +410,7 @@ export function ensembleMembers(
       verification:
         check?.verification === "complete" &&
         check.problems === 0 &&
-        (incompleteHistory({
-          historyIncomplete: chat.historyIncomplete === true,
-          turnItems: chat.turnItems ?? [],
-        }) ||
-          !observedCheck(memberChat, run, prompt, check.digest))
+        (partial || !observedCheck(memberChat, run, prompt, check.digest))
           ? "unconfirmed"
           : (check?.verification ?? null),
       state,
@@ -399,6 +431,15 @@ export function ensembleMembers(
     if (member.checker) continue;
     const end = currentTask(member.tasks).completedAt;
     lastWork = end === null ? Infinity : Math.max(lastWork, DateTime.toEpochMillis(end));
+    // The child's projection may show a correction before the parent gets its follow-up.
+    for (const item of chats.get(member.key)?.turnItems ?? []) {
+      if (item.type === "file_change" && item.status !== "failed") {
+        lastWork =
+          item.completedAt === null
+            ? Infinity
+            : Math.max(lastWork, DateTime.toEpochMillis(item.completedAt));
+      }
+    }
   }
   return members.map((member) => {
     const start = currentTask(member.tasks).startedAt;

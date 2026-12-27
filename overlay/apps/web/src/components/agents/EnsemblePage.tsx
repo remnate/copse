@@ -81,7 +81,7 @@ import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
 import { chatCost, teamCost, type CostEstimate, type ModelRates } from "./spend.logic";
 import { ensembleReport } from "./ensembleReport";
-import { ensembleStopPlan, remoteStopPending } from "./ensembleStop";
+import { ensembleStopPlan, heldRunTarget, remoteStopState } from "./ensembleStop";
 import { useModelRates } from "./useModelRates";
 
 const TEAM_COLUMNS = 3;
@@ -286,24 +286,41 @@ function MemberCard({
     member.problems !== null && member.problems > 0
       ? gt({ context: "problems a checking agent found" })`Found: ${{ count: member.problems }}`
       : null;
-  const stopUnconfirmed = member.tasks.some(remoteStopPending);
-  const status = stopUnconfirmed
-    ? gt`Stop not confirmed`
-    : needsYou
-      ? gt`Needs approval`
-      : asks
-        ? gt({ context: "agent that asked its lead a question" })`Has a question`
-        : {
-            working: gt({ context: "agent status" })`Working`,
-            again: gt({ context: "agent that got a second task on the same part" })`Improving`,
-            held: gt({ context: "agent status" })`Queued`,
-            done: member.roleUnknown
-              ? gt({ context: "checker status" })`Unconfirmed`
-              : (findings ?? coverage ?? gt({ context: "agent status" })`Done`),
-            failed: gt({ context: "agent status" })`Failed`,
-            stopped: gt({ context: "agent status" })`Stopped`,
-          }[member.state];
-  const tone: Tone = stopUnconfirmed ? "unverified" : needsYou ? "needsYou" : memberTone(member);
+  const remoteStop = remoteStopState(member.tasks);
+  const held = heldRunTarget(member.tasks, chat?.runs);
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const cancelQueuedRun = useAtomCommand(threadEnvironment.cancelQueuedRun);
+  const [cancelling, setCancelling] = useState(false);
+  const cancelHeld = async () => {
+    if (!held || !canOperate || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelQueuedRun({ environmentId, input: held });
+    } finally {
+      setCancelling(false);
+    }
+  };
+  const status =
+    remoteStop === "pending"
+      ? gt`Stopping…`
+      : remoteStop === "unconfirmed"
+        ? gt`Stop not confirmed`
+        : needsYou
+          ? gt`Needs approval`
+          : asks
+            ? gt({ context: "agent that asked its lead a question" })`Has a question`
+            : {
+                working: gt({ context: "agent status" })`Working`,
+                again: gt({ context: "agent that got a second task on the same part" })`Improving`,
+                held: gt({ context: "agent status" })`Queued`,
+                done: member.roleUnknown
+                  ? gt({ context: "checker status" })`Unconfirmed`
+                  : (findings ?? coverage ?? gt({ context: "agent status" })`Done`),
+                failed: gt({ context: "agent status" })`Failed`,
+                stopped: gt({ context: "agent status" })`Stopped`,
+              }[member.state];
+  const tone: Tone =
+    remoteStop !== null ? "unverified" : needsYou ? "needsYou" : memberTone(member);
   return (
     <AgentCard
       icon={member.checker ? <ScanSearchIcon /> : <CodeXmlIcon />}
@@ -331,7 +348,19 @@ function MemberCard({
           <Cost estimate={chatCost(chat, rates)} dot />
         </span>
       }
-    />
+    >
+      {held && canOperate ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className="mt-2"
+          disabled={cancelling}
+          onClick={() => void cancelHeld()}
+        >
+          <T>Cancel queued task</T>
+        </Button>
+      ) : null}
+    </AgentCard>
   );
 }
 
@@ -730,7 +759,10 @@ function Ensemble({
   const finalCheck = checkers.at(-1);
   const verified =
     !lead.historyIncomplete &&
-    !members.some((member) => member.roleUnknown) &&
+    !members.some(
+      (member) =>
+        member.roleUnknown || remoteStopState(member.tasks) !== null || member.state === "held",
+    ) &&
     (!showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done"));
   const leadTone: Tone =
     requests.length > 0 || shell.hasPendingApprovals || shell.hasPendingUserInput
@@ -781,6 +813,17 @@ function Ensemble({
         <div className="flex h-full flex-col overflow-y-auto @min-[50rem]/page:flex-row @min-[50rem]/page:overflow-hidden">
           <div className="@container/map scrollbar-gutter-both min-w-0 flex-1 @min-[50rem]/page:overflow-y-auto">
             <div className="mx-auto flex max-w-4xl flex-col p-4 @min-[35rem]/map:p-5">
+              {snapshot.retryHistory ? (
+                <div
+                  role="alert"
+                  className="mb-3 flex flex-wrap items-center gap-2 text-sm text-warning-foreground"
+                >
+                  <T>Some task history is unavailable.</T>
+                  <Button variant="outline" size="sm" onClick={snapshot.retryHistory}>
+                    <T>Retry loading history</T>
+                  </Button>
+                </div>
+              ) : null}
               {stopPhase === "unconfirmed" ? (
                 <p
                   role="alert"

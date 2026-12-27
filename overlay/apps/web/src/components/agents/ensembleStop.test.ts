@@ -1,8 +1,14 @@
-import { NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnsembleTask } from "./ensemble.logic";
-import { currentTask, ensembleStopPlan, remoteStopPending } from "./ensembleStop";
+import {
+  currentTask,
+  ensembleStopPlan,
+  heldRunTarget,
+  remoteStopPending,
+  remoteStopState,
+} from "./ensembleStop";
 
 const lead = ThreadId.make("lead");
 const child = ThreadId.make("worker");
@@ -81,6 +87,68 @@ describe("stopping a team", () => {
       ensembleStopPlan(lead, false, [{ tasks: [task("running", { childThreadId: null })] }], true)
         .unsupported,
     ).toBe(true);
+  });
+
+  it.each(["cancelled", "interrupted"] as const)(
+    "keeps %s unconfirmed after T3 gives up retrying a linked stop",
+    (status) => {
+      const request = task(status, { childThreadId: null, remoteChild: remote });
+      const settled = { ...request, remoteChild: { ...remote, stoppedThere: true } };
+      expect(remoteStopState([request])).toBe("pending");
+      expect(remoteStopState([settled])).toBe("unconfirmed");
+      expect(ensembleStopPlan(lead, false, [{ tasks: [settled] }], true)).toEqual({
+        targets: [],
+        unsupported: false,
+      });
+      expect(remoteStopState([{ ...settled, remoteResultRunId: RunId.make("ended") }])).toBeNull();
+      expect(
+        remoteStopState([
+          {
+            ...settled,
+            remoteResultRunId: RunId.make("earlier"),
+            remoteChild: { ...settled.remoteChild, stopCount: 1 },
+          },
+        ]),
+      ).toBe("unconfirmed");
+      expect(remoteStopState([settled, task("running")])).toBeNull();
+    },
+  );
+
+  it("keeps a normal remote result separate from stop attempts", () => {
+    const completed = task("completed", {
+      childThreadId: null,
+      remoteChild: { ...remote, stoppedThere: true },
+    });
+    expect(remoteStopState([completed])).toBeNull();
+    expect(
+      remoteStopState([{ ...completed, remoteChild: { ...remote, stoppedThere: false } }]),
+    ).toBe("pending");
+    expect(remoteStopState([task("interrupted")])).toBeNull();
+  });
+
+  it("targets only the held local run assigned to this child task", () => {
+    const held = task("idle");
+    const run = {
+      id: RunId.make("held-run"),
+      delegatedTaskId: held.id,
+      status: "queued" as const,
+      queueHeld: true,
+    };
+    expect(heldRunTarget([held], [run])).toEqual({ threadId: child, runId: run.id });
+    expect(heldRunTarget([held, task("cancelled")], [run])).toEqual({
+      threadId: child,
+      runId: run.id,
+    });
+    expect(heldRunTarget([held], undefined)).toBeNull();
+    expect(heldRunTarget([held], [{ ...run, delegatedTaskId: NodeId.make("other") }])).toBeNull();
+    expect(heldRunTarget([held], [{ ...run, queueHeld: false }])).toBeNull();
+    expect(heldRunTarget([held], [{ ...run, status: "running" }])).toBeNull();
+    expect(heldRunTarget([held], [run, { ...run, id: RunId.make("duplicate") }])).toBeNull();
+    expect(heldRunTarget([task("running"), held], [run])).toBeNull();
+    expect(
+      heldRunTarget([{ ...held, childThreadId: null, remoteChild: remote }], [run]),
+    ).toBeNull();
+    expect(ensembleStopPlan(lead, false, [{ tasks: [held] }], true).targets).toEqual([]);
   });
 
   it("can stop a waiting lead even when every worker has finished", () => {

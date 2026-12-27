@@ -58,6 +58,7 @@ const run = (id: string, userMessageId: string, startedAt: number, completedAt: 
   ({
     id,
     userMessageId,
+    status: completedAt === null ? "running" : "completed",
     startedAt: at(startedAt),
     completedAt: completedAt === null ? null : at(completedAt),
   }) as unknown as Run;
@@ -656,6 +657,121 @@ describe("checker evidence", () => {
     expect(memberTone(checkedMember([{ ...claude, exitCode: 1 }]))).toBe("unverified");
   });
 
+  it("accepts a Claude receipt with a trailing Node warning but never a failed or conflicting check", () => {
+    const ok = {
+      ...cmd,
+      exitCode: undefined,
+      outputOmitted: false,
+      output:
+        "Verified snapshot " +
+        digest +
+        "\n(node:123) ExperimentalWarning: VM Modules is experimental\n(Use `node --trace-warnings ...` to show where the warning was created)",
+    };
+    expect(memberTone(checkedMember([ok]))).toBe("done");
+    expect(memberTone(checkedMember([{ ...ok, status: "failed" }]))).toBe("unverified");
+    expect(memberTone(checkedMember([{ ...ok, output: ok.output + "\nCheck failed" }]))).toBe(
+      "unverified",
+    );
+    expect(
+      memberTone(
+        checkedMember([{ ...ok, output: ok.output + "\nVerified snapshot " + "0".repeat(64) }]),
+      ),
+    ).toBe("unverified");
+  });
+
+  it("keeps findings while a compact child has its prompt but no final message", () => {
+    const compressed = review("Problems: 2 Verification: complete Two issues…", {
+      prompt: "",
+      promptOmitted: true,
+      resultOmitted: true,
+    });
+    const child = chat({
+      runs: [oldRun],
+      messages: [message({ id: "q1", text: assignment, senderThreadId: lead })],
+    });
+    const [m] = ensembleMembers({ subagents: [compressed] }, new Map([[dataAgent, child]]));
+    expect(m).toMatchObject({ checker: true, problems: 2 });
+    expect(memberTone(m!)).toBe("failed");
+  });
+
+  it("tracks a restart chain using the original brief but only the final execution", () => {
+    const stopped = { ...oldRun, status: "interrupted" as const };
+    const next = {
+      ...run("r2", "q2", 5, 6),
+      restartContinuationOfRunId: stopped.id,
+      status: "interrupted" as const,
+    };
+    const final = { ...run("r3", "q3", 7, 8), restartContinuationOfRunId: next.id };
+    const verdict = (items: object[]) => {
+      const child = chat({
+        runs: [stopped, next, final],
+        messages: [
+          message({ id: "q1", text: assignment, senderThreadId: lead }),
+          message({ id: "q2", text: "Continue after restart", creationSource: "server" }),
+          message({ id: "q3", text: "Continue after restart", creationSource: "server" }),
+        ],
+        turnItems: items as EnsembleChat["turnItems"],
+      });
+      return memberTone(
+        ensembleMembers(
+          { subagents: [review(receipt, { completedAt: at(9) })] },
+          new Map([[dataAgent, child]]),
+        )[0]!,
+      );
+    };
+    const last = { ...cmd, runId: final.id, completedAt: at(8) };
+    expect(verdict([cmd, { ...last, exitCode: 1, status: "failed" }])).toBe("unverified");
+    expect(verdict([cmd])).toBe("unverified");
+    expect(verdict([last])).toBe("done");
+  });
+
+  it("does not certify an older parent task over a newer child edit", () => {
+    const other = { ...run("next", "q2", 6, 8), delegatedTaskId: "other" as EnsembleTask["id"] };
+    const child = chat({
+      runs: [oldRun, other],
+      turnItems: [
+        cmd,
+        { type: "file_change", runId: other.id, completedAt: at(7) },
+      ] as unknown as EnsembleChat["turnItems"],
+    });
+    const [m] = ensembleMembers(
+      { subagents: [review(receipt, { prompt: assignment })] },
+      new Map([[dataAgent, child]]),
+    );
+    expect(memberTone(m!)).toBe("unverified");
+  });
+
+  it("withholds success until the worker's history is available", () => {
+    const work = task({
+      childThreadId: screenAgent,
+      status: "completed",
+      startedAt: at(0),
+      completedAt: at(0),
+    });
+    const check = review(receipt, { prompt: assignment });
+    const chats = new Map([
+      [
+        dataAgent,
+        chat({ runs: [oldRun], turnItems: [cmd] as unknown as EnsembleChat["turnItems"] }),
+      ],
+    ]);
+    const verdict = () => memberTone(ensembleMembers({ subagents: [check, work] }, chats)[0]!);
+    expect(verdict()).toBe("unverified");
+    chats.set(screenAgent, chat({ historyIncomplete: true }));
+    expect(verdict()).toBe("unverified");
+    chats.set(screenAgent, chat({}));
+    expect(verdict()).toBe("done");
+    chats.set(
+      screenAgent,
+      chat({
+        turnItems: [
+          { type: "file_change", completedAt: at(6) },
+        ] as unknown as EnsembleChat["turnItems"],
+      }),
+    );
+    expect(verdict()).toBe("unverified");
+  });
+
   it("withholds success while a later edit could be folded away", () => {
     const folded = { ...cmd, deferredWork: { cursor: "hidden", itemCount: 151, lastOrdinal: 151 } };
     expect(memberTone(checkedMember([folded]))).toBe("unverified");
@@ -788,6 +904,7 @@ describe("checker evidence", () => {
       ensembleMembers(
         { subagents: [review(checked), work, { ...recheck(receipt), prompt: assignment }] },
         new Map([
+          [screenAgent, chat({})],
           [
             dataAgent,
             chat({
