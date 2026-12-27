@@ -92,6 +92,37 @@ class RunnerTests(unittest.TestCase):
             execute.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
+    def test_run_does_not_read_stale_python_import_cache(self):
+        source = self.project / "sample.py"
+        stamp = 1680000000
+        source.write_text("value = 1\n")
+        os.utime(source, (stamp, stamp))
+        subprocess.run(["python3", "-I", "-m", "py_compile", "sample.py"],
+                       cwd=self.project, check=True, timeout=10)
+        cache, = (self.project / "__pycache__").glob("sample.*.pyc")
+        original = cache.read_bytes()
+        source.write_text("value = 2\n")
+        os.utime(source, (stamp, stamp))
+        result = self.invoke("run", "--", "python3", "-B", "-c", "import sample; print(sample.value)")
+        self.assertEqual(result.strip(), "2")
+        self.assertEqual(cache.read_bytes(), original)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
+    @unittest.skipUnless(shutil.which("javac", path=os.defpath) and shutil.which("java", path=os.defpath),
+                         "JDK only")
+    def test_jdk_compiles_and_runs_without_host_configuration_access(self):
+        (self.project / "Hello.java").write_text(
+            'class Hello { public static void main(String[] args) { System.out.println("ok"); } }\n')
+        result = self.invoke("run", "--", "sh", "-ec", """
+            test ! -e /etc/passwd
+            test ! -e /etc/java17-openjdk/management
+            javac Hello.java
+            java Hello
+        """)
+        self.assertEqual(result.strip(), "ok")
+        self.assertFalse((self.project / "Hello.class").exists())
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
     def test_pid_network_filesystem_and_child_cleanup(self):
         (self.project / ".git").mkdir()
         (self.project / ".git/config").write_text("private")
