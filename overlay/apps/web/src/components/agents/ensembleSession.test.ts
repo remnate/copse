@@ -1,6 +1,6 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { expect, it, onTestFinished } from "vite-plus/test";
@@ -14,6 +14,7 @@ import {
   useEnsembleDrafts,
 } from "./ensembleSession";
 import type { EnsembleTask } from "./ensemble.logic";
+import { ensembleStopPlan } from "./ensembleStop";
 
 const ref = { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("lead") };
 const requestId = RuntimeRequestId.make("ask");
@@ -59,6 +60,51 @@ it("keeps Stop available during an async question and releases the paused queue 
     ).leadActive,
   ).toBe(true);
 });
+
+it("keeps Stop available when a guest message hides the lead's running status", () => {
+  const running = {
+    ...shell,
+    hasPendingUserInput: false,
+    pendingGuestMessageCount: 1,
+    runtime: { ...shell.runtime, status: "running" as const, activeRunId: RunId.make("A") },
+  };
+  const activity = leadActivity(running, [], false);
+  expect(ensembleStopPlan(ref.threadId, activity.leadActive, [], true).targets).toEqual([
+    { threadId: ref.threadId },
+  ]);
+  expect(activity).toEqual({ leadActive: true, leadRuns: true, needsYou: false });
+  expect(leadActivity(running, [question], false)).toEqual(activity);
+  expect(leadActivity({ ...running, runtime: shell.runtime }, [], false).leadActive).toBe(false);
+});
+
+it.each(["cancelled", "expired", "resolved"] as const)(
+  "recovers typed answers exactly once after closing without sending (%s)",
+  (status) => {
+    onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));
+    const read = () => useEnsembleDrafts.getState().get(threadKey(ref));
+    const announce = makeThreadRequestsResolvedAnnouncer(ref.environmentId, ref.threadId);
+    const sent = RuntimeRequestId.make("sent");
+    const open = RuntimeRequestId.make("open");
+    announce([requestId, sent, open].map((id) => ({ id, status: "pending" as const })));
+    editLeadMessage(ref, "existing");
+    editAnswer(ref, requestId, "notes", { customAnswer: "first\nsecond" });
+    editAnswer(ref, requestId, "blank", { customAnswer: "  " });
+    editAnswer(ref, requestId, "option", { selectedOptionValues: ["choice"] });
+    editAnswer(ref, requestId, "detail", { customAnswer: "third" });
+    editAnswer(ref, sent, "notes", { customAnswer: "delivered" });
+    editAnswer(ref, open, "notes", { customAnswer: "still pending" });
+    const closed = { id: requestId, status };
+    const answered = { id: sent, status: "resolved", answers: { notes: "delivered" } } as const;
+    announce([closed, answered, { id: open, status: "pending" }]);
+    const text = "existing\n\nfirst\nsecond\n\nthird";
+    expect(read()?.message).toBe(text);
+    expect([...read()!.answers.keys()]).toEqual([open]);
+    expect(read()?.answers.get(open)?.notes?.customAnswer).toBe("still pending");
+    announce([closed, answered, { id: open, status: "resolved", answers: { notes: "sent" } }]);
+    expect(read()?.message).toBe(text);
+    expect(read()?.answers.size).toBe(0);
+  },
+);
 
 it("keeps messages and answers isolated across chats, hosts and requests until resolved", () => {
   onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));

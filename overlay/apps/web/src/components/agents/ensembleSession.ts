@@ -1,6 +1,7 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import {
+  appendUnsentAnswers,
   onThreadRequestsResolved,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
@@ -35,6 +36,8 @@ export function leadActivity(
     ...shell,
     hasPendingUserInput: input,
     pendingSubagentRequest: null,
+    // Guest messages take precedence in the sidebar but do not pause the agent.
+    pendingGuestMessageCount: 0,
   });
   const leadRuns =
     status === "preparing" || status === "working" || (status === "waiting" && !teamActive);
@@ -88,8 +91,22 @@ onThreadRequestsResolved((event) => {
   updateDrafts(event, (drafts) => {
     if (!drafts.answers.size) return drafts;
     const pending = new Set<string>(event.pendingRequestIds);
-    const answers = new Map([...drafts.answers].filter(([id]) => pending.has(id)));
-    return answers.size === drafts.answers.size ? drafts : { ...drafts, answers };
+    const unanswered = new Set<string>(event.unansweredRequestIds);
+    const answers = new Map<string, Edits>();
+    const unsent: string[] = [];
+    // Each projection may repeat older resolutions. Move text and prune its source together.
+    for (const [id, edits] of drafts.answers) {
+      if (pending.has(id)) answers.set(id, edits);
+      else if (unanswered.has(id)) {
+        for (const draft of Object.values(edits)) {
+          const text = draft.customAnswer?.trim();
+          if (text) unsent.push(text);
+        }
+      }
+    }
+    if (answers.size === drafts.answers.size) return drafts;
+    const message = unsent.length ? appendUnsentAnswers(drafts.message, unsent) : drafts.message;
+    return { message, answers };
   });
 });
 
