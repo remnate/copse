@@ -59,21 +59,28 @@ type StopInput = { readonly threadId: ThreadId; readonly subagentId?: NodeId };
 export function ensembleStopPlan(
   threadId: ThreadId,
   leadActive: boolean,
-  members: ReadonlyArray<{ readonly tasks: ReadonlyArray<EnsembleTask> }>,
+  members: ReadonlyArray<{
+    readonly tasks: ReadonlyArray<EnsembleTask>;
+    readonly childActive?: boolean;
+  }>,
   supportsThreadStop: boolean,
 ) {
   const targets: StopInput[] = [];
   let unsupported = false;
-  const children = members.filter(({ tasks }) =>
-    tasks.some((task) => isOrchestrationV2WorkActive(task.status) || remoteStopPending(task)),
+  const children = members.filter(
+    ({ tasks, childActive }) =>
+      childActive ||
+      tasks.some((task) => isOrchestrationV2WorkActive(task.status) || remoteStopPending(task)),
   );
   // thread.stop walks local and linked descendants even when the lead already ended its turn.
   // A direct subagent.stop cannot reach a linked child.
   if (leadActive || (supportsThreadStop && children.length > 0)) targets.push({ threadId });
-  for (const { tasks } of children) {
+  for (const { tasks, childActive } of children) {
     const task = currentTask(tasks);
     if (supportsThreadStop) {
       if (task.childThreadId === null && !task.remoteChild) unsupported = true;
+    } else if (childActive && task.childThreadId !== null) {
+      targets.push({ threadId: task.childThreadId });
     } else {
       const target = resolveSubagentStopTarget(task);
       if (target?.kind === "subagent") targets.push(target.input);

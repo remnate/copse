@@ -1,40 +1,51 @@
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
+  setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputAnswer,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadPendingUserInput } from "@t3tools/client-runtime/state/thread-requests";
-import { T } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { Button } from "../ui/button";
-import { questionText } from "./ensemble.logic";
+import { Textarea } from "../ui/textarea";
+import { acceptsText, questionForm } from "./ensembleQuestion.logic";
 
-/** The lead's open question. One choice sends at once; several wait for Send. */
-export function EnsembleQuestion({
-  request,
-  inline = false,
-  disabled,
-  onAnswer,
-}: {
+interface QuestionProps {
   readonly request: ThreadPendingUserInput;
   /** Short buttons in a row; what each one means moves to its tooltip. */
   readonly inline?: boolean;
   readonly disabled: boolean;
   readonly onAnswer: (answers: Record<string, PendingUserInputAnswer>) => void;
-}) {
-  const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
+}
+
+/** Question IDs can repeat across requests. Discard this form only when its request changes. */
+export function EnsembleQuestion(props: QuestionProps) {
+  return <QuestionFields key={props.request.requestId} {...props} />;
+}
+
+function QuestionFields({ request, inline = false, disabled, onAnswer }: QuestionProps) {
+  const gt = useGT();
+  const [edits, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
   const { questions } = request;
-  const sendsAtOnce = questions.length === 1 && !questions[0]!.multiSelect;
-  const answers = buildPendingUserInputAnswers(questions, drafts);
+  const { drafts, sendsAtOnce, answers, showSend, skip } = questionForm(
+    questions,
+    edits,
+    request.responseCapability === "message",
+  );
   return (
     <div className="flex flex-col gap-3">
       {questions.map((question) => (
         <fieldset key={question.id} disabled={disabled} className="m-0 min-w-0 border-0 p-0">
           <legend dir="auto" className="mb-2 p-0 text-sm wrap-break-word whitespace-pre-line">
-            {questionText(question.question)}
+            {/* A previous team’s cards may still be visible when the lead proposes a new plan. */}
+            {question.question}
+            {question.required === false ? (
+              <span className="ms-1 text-xs text-muted-foreground">{gt`Optional`}</span>
+            ) : null}
           </legend>
           <div className={inline ? "flex flex-wrap gap-2" : "flex flex-col gap-1.5"}>
             {question.options.map((option, index) => {
@@ -45,6 +56,7 @@ export function EnsembleQuestion({
                 value,
               );
               const pick = () => {
+                if (disabled) return;
                 const draft = togglePendingUserInputOptionSelection(
                   question,
                   drafts[question.id],
@@ -58,6 +70,7 @@ export function EnsembleQuestion({
               return inline ? (
                 <Button
                   key={value}
+                  type="button"
                   size="sm"
                   variant={index === 0 ? "default" : "outline"}
                   title={option.description}
@@ -70,6 +83,7 @@ export function EnsembleQuestion({
               ) : (
                 <Button
                   key={value}
+                  type="button"
                   size="sm-multiline"
                   variant={selected ? "secondary" : "outline"}
                   aria-pressed={sendsAtOnce ? undefined : selected}
@@ -89,20 +103,43 @@ export function EnsembleQuestion({
               );
             })}
           </div>
+          {acceptsText(question) ? (
+            <Textarea
+              aria-label={question.question}
+              placeholder={gt`Type your answer`}
+              size="sm"
+              rows={2}
+              className={question.options.length > 0 ? "mt-2" : undefined}
+              disabled={disabled}
+              value={drafts[question.id]?.customAnswer ?? ""}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setDrafts((previous) => ({
+                  ...previous,
+                  [question.id]: setPendingUserInputCustomAnswer(
+                    question,
+                    previous[question.id],
+                    value,
+                  ),
+                }));
+              }}
+            />
+          ) : null}
         </fieldset>
       ))}
-      {sendsAtOnce ? null : (
+      {showSend ? (
         <Button
+          type="button"
           size="sm"
           className="self-start"
           disabled={disabled || answers === null}
           onClick={() => {
-            if (answers !== null) onAnswer(answers);
+            if (!disabled && answers !== null) onAnswer(answers);
           }}
         >
-          <T>Send</T>
+          {skip ? gt`Skip for now` : <T>Send</T>}
         </Button>
-      )}
+      ) : null}
     </div>
   );
 }

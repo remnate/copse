@@ -16,6 +16,7 @@ import {
 } from "../../state/threads";
 import { ensembleMembers, guardCommand, hasEnsemble, type EnsembleMember } from "./ensemble.logic";
 
+import { expandTask } from "./ensembleSession";
 import { createHistoryLoader, type HistoryPage } from "./ensembleHistory";
 
 type BoardThread = ThreadStructure & { readonly historyIncomplete?: boolean };
@@ -82,11 +83,7 @@ const ensembleAtomFamily = Atom.family((key: string) => {
         ) {
           const task = projection.subagents.find((t) => t.id === item.subagentId);
           if (task && task.status === detail.status)
-            expanded.set(task.id, {
-              ...task,
-              prompt: detail.prompt || task.prompt,
-              result: detail.result ?? task.result,
-            });
+            expanded.set(task.id, expandTask(task, detail));
         }
         if (
           item.type === "command_execution" &&

@@ -2,11 +2,7 @@ import {
   isAtomCommandInterrupted,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  buildPendingUserInputAnswers,
-  setPendingUserInputCustomAnswer,
-  type PendingUserInputAnswer,
-} from "@t3tools/client-runtime/state/pending-user-input";
+import type { PendingUserInputAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   derivePendingThreadRequests,
@@ -40,10 +36,14 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn, newMessageId } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { useQuietThreadShell } from "~/state/entities";
+import { useDelayedStatus } from "~/hooks/useDelayedStatus";
+import { environmentUnreachableAtom } from "~/state/presentation";
+import { threadErrorText } from "@t3tools/client-runtime/state/threads";
+import { useQuietThreadShell, useThreadStatus, useThreadError } from "~/state/entities";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
-import { threadEnvironment } from "~/state/threads";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { threadEnvironment, environmentThreadDetails } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -69,6 +69,7 @@ import {
   isEnsembleChat,
   isMemberActive,
   latestWords,
+  latestChecker,
   memberTiming,
   memberTone,
   waitingParts,
@@ -76,6 +77,7 @@ import {
   type EnsembleMessage,
   type EnsembleParty,
 } from "./ensemble.logic";
+import { leadSendBlocked, loadIssue } from "./ensembleSession";
 import { EnsembleQuestion } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
@@ -472,47 +474,29 @@ function LowLimitNotice({
   );
 }
 
-const pluckFreeAnswer = (requests: ReadonlyArray<ThreadPendingUserInput>) => {
-  const request = requests.length === 1 ? requests[0]! : null;
-  const question = request?.questions.length === 1 ? request.questions[0]! : null;
-  return request === null || question === null || question.allowCustomAnswer === false
-    ? null
-    : { request, question };
-};
-
-/** Writes to the lead; while it waits on one question, the text is the answer to it. */
+/** A chat draft never becomes an answer to a question that arrived while typing. */
 function LeadComposer({
   leadRef,
   shell,
-  requests,
   disabled,
-  onAnswer,
 }: {
   readonly leadRef: ScopedThreadRef;
   readonly shell: EnvironmentThreadShell;
-  readonly requests: ReadonlyArray<ThreadPendingUserInput>;
   readonly disabled: boolean;
-  readonly onAnswer: (
-    request: ThreadPendingUserInput,
-    answers: Record<string, PendingUserInputAnswer>,
-  ) => Promise<boolean>;
 }) {
   const gt = useGT();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
-  const freeAnswer = pluckFreeAnswer(requests);
   const trimmed = text.trim();
-  const label = freeAnswer === null ? gt`Message the lead` : gt`Answer the lead in your own words`;
+  const label = gt`Message the lead`;
 
   const deliver = async (): Promise<boolean> => {
-    if (freeAnswer !== null) {
-      const { request, question } = freeAnswer;
-      const answers = buildPendingUserInputAnswers(request.questions, {
-        [question.id]: setPendingUserInputCustomAnswer(question, undefined, trimmed),
-      });
-      return answers !== null && (await onAnswer(request, answers));
-    }
+    // Re-read the queue: an incoming stop can arrive before the next render.
+    const latest = appAtomRegistry.get(
+      environmentThreadDetails.quietThreadAtom(leadRef),
+    )?.projection;
+    if (!latest || leadSendBlocked(latest.runs, disabled)) return false;
     const result = await startTurn({
       environmentId: leadRef.environmentId,
       input: {
@@ -532,10 +516,11 @@ function LeadComposer({
   const send = async () => {
     if (trimmed.length === 0 || sending || disabled) return;
     setSending(true);
-    const delivered = await deliver();
-    setSending(false);
-    // Text typed while the message was on its way stays.
-    if (delivered) setText((current) => (current === text ? "" : current));
+    try {
+      if (await deliver()) setText((current) => (current === text ? "" : current));
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -564,6 +549,72 @@ function LeadComposer({
         {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
       </Button>
     </form>
+  );
+}
+
+function HeldLeadQueue({
+  leadRef,
+  snapshot,
+  disabled,
+}: {
+  readonly leadRef: ScopedThreadRef;
+  readonly snapshot: EnsembleSnapshot;
+  readonly disabled: boolean;
+}) {
+  const gt = useGT();
+  const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
+  const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
+  const [busy, setBusy] = useState(false);
+  const held = snapshot.lead.runs.filter((run) => run.status === "queued" && run.queueHeld);
+  if (!held.length) return null;
+  const { environmentId, threadId } = leadRef;
+  const act = async (runId?: (typeof held)[number]["id"]) => {
+    if (disabled || busy) return;
+    setBusy(true);
+    try {
+      if (runId !== undefined) await cancel({ environmentId, input: { threadId, runId } });
+      else await resume({ environmentId, input: { threadId } });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="mx-4 mb-2 shrink-0 rounded-lg border border-warning/40 bg-warning-surface p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span role="status">
+          <T>
+            The lead queue is paused. Resume it or cancel pending tasks before sending a message.
+          </T>
+        </span>
+        <Button size="sm" variant="outline" disabled={disabled || busy} onClick={() => void act()}>
+          <T>Resume queue</T>
+        </Button>
+      </div>
+      <ul className="mt-2 max-h-32 space-y-1 overflow-auto">
+        {held.map((run) => {
+          const message = snapshot.lead.messages.find((m) => m.id === run.userMessageId);
+          return (
+            <li key={run.id} className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate" dir="auto">
+                {(message?.role === "user" &&
+                  !message.notification &&
+                  !message.delegatedCompletion &&
+                  message.text) ||
+                  gt`Queued message`}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={disabled || busy}
+                onClick={() => void act(run.id)}
+              >
+                <T>Cancel queued task</T>
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -603,12 +654,65 @@ export function EnsemblePage({ leadRef }: { readonly leadRef: ScopedThreadRef })
   useOpenThreadFamily(leadRef, true);
   const shell = useQuietThreadShell(leadRef);
   const snapshot = useEnsemble(leadRef);
+  const status = useThreadStatus(leadRef);
+  const error = useThreadError(leadRef);
+  const offline = useAtomValue(environmentUnreachableAtom(leadRef.environmentId));
+  const ready = snapshot !== null && shell !== null;
+  const delayed = useDelayedStatus(leadRef.threadId, ready ? null : true, 12_000);
+  const gt = useGT();
+  const m = useMessages();
+  const issue = loadIssue({
+    ready,
+    deleted:
+      status === "deleted" || shell?.deletedAt != null || snapshot?.lead.thread.deletedAt != null,
+    failed: error !== null,
+    offline,
+    delayed: delayed === true,
+  });
   return (
     <SidebarInset
       {...workspaceAreaProps("agents", 1)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      {shell === null || snapshot === null ? (
+      {issue !== null ? (
+        <>
+          <EnsembleHeader title={shell?.title ?? null} />
+          <PageEmptyState
+            className="flex-1 justify-center p-5"
+            icon={<NetworkIcon />}
+            title={issue === "failed" ? gt`Could not load this thread` : gt`Thread unavailable`}
+            description={
+              issue === "offline"
+                ? gt`This thread is on an environment this app is not connected to.`
+                : issue === "deleted"
+                  ? gt`The lead thread has been deleted.`
+                  : error
+                    ? threadErrorText(error, m)
+                    : gt`The lead is taking longer than expected to load.`
+            }
+          >
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" render={<Link to="/agents" />}>
+                <T>Agent map</T>
+              </Button>
+              {issue === "offline" ? (
+                <Button size="sm" render={<Link to="/settings/connections" />}>
+                  <T>Open Environments</T>
+                </Button>
+              ) : issue !== "deleted" ? (
+                <Button
+                  size="sm"
+                  render={
+                    <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(leadRef)} />
+                  }
+                >
+                  <T>Open chat</T>
+                </Button>
+              ) : null}
+            </div>
+          </PageEmptyState>
+        </>
+      ) : shell === null || snapshot === null ? (
         <>
           <EnsembleHeader title={shell?.title ?? null} />
           <div className="flex flex-1 items-center justify-center p-6">
@@ -673,7 +777,8 @@ function Ensemble({
     return () => window.clearTimeout(timer);
   }, [stopping]);
   const planning = members.length === 0;
-  const finished = !working && !planning && shell.latestRun?.status === "completed";
+  const heldQueue = leadSendBlocked(lead.runs, false);
+  const finished = !working && !heldQueue && !planning && shell.latestRun?.status === "completed";
   const failed = !working && shell.latestRun?.status === "failed";
   const needsApproval = [
     ...(shell.hasPendingApprovals ? [{ key: "lead", member: null }] : []),
@@ -751,12 +856,12 @@ function Ensemble({
         key={request.requestId}
         request={request}
         inline={inline}
-        disabled={answering || !canOperate}
+        disabled={answering || !canOperate || stopping}
         onAnswer={(answers) => void answer(request, answers)}
       />
     ));
   // A fresh checker takes over after fixes. Earlier findings stay on their own cards.
-  const finalCheck = checkers.at(-1);
+  const finalCheck = latestChecker(checkers);
   const verified =
     !lead.historyIncomplete &&
     !members.some(
@@ -775,17 +880,19 @@ function Ensemble({
             ? "done"
             : "idle";
   const leadLabel =
-    leadTone === "needsYou"
-      ? gt({ context: "agent that needs an answer from the user" })`Waiting for you`
-      : leadRuns
-        ? gt({ context: "agent status" })`Working`
-        : activeMembers.length > 0
-          ? gt({ context: "lead agent whose team is at work" })`Waiting for the team`
-          : failed
-            ? gt({ context: "agent status" })`Failed`
-            : finished
-              ? gt({ context: "agent status" })`Done`
-              : gt({ context: "agent that has nothing to do" })`Idle`;
+    heldQueue && !leadRuns && leadTone !== "needsYou"
+      ? gt({ context: "agent status" })`Queued`
+      : leadTone === "needsYou"
+        ? gt({ context: "agent that needs an answer from the user" })`Waiting for you`
+        : leadRuns
+          ? gt({ context: "agent status" })`Working`
+          : activeMembers.length > 0
+            ? gt({ context: "lead agent whose team is at work" })`Waiting for the team`
+            : failed
+              ? gt({ context: "agent status" })`Failed`
+              : finished
+                ? gt({ context: "agent status" })`Done`
+                : gt({ context: "agent that has nothing to do" })`Idle`;
   const runningCount = activeMembers.length + (leadRuns ? 1 : 0);
 
   return (
@@ -1013,12 +1120,15 @@ function Ensemble({
           </section>
         </div>
       </div>
+      <HeldLeadQueue
+        leadRef={leadRef}
+        snapshot={snapshot}
+        disabled={!canOperate || answering || stopPhase !== null}
+      />
       <LeadComposer
         leadRef={leadRef}
         shell={shell}
-        requests={requests}
-        disabled={!canOperate || answering}
-        onAnswer={answer}
+        disabled={!canOperate || answering || stopPhase !== null || heldQueue}
       />
     </>
   );

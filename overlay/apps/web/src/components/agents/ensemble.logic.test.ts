@@ -10,6 +10,7 @@ import {
   excerpt,
   hasEnsemble,
   isEnsembleChat,
+  latestChecker,
   latestWords,
   memberTiming,
   memberTone,
@@ -301,6 +302,20 @@ describe("a stopped agent", () => {
 });
 
 describe("waitingParts", () => {
+  it("shows the entire new proposal while an earlier team is still on screen", () => {
+    const turnItems = [
+      {
+        type: "user_input_request",
+        status: "waiting",
+        questions: [{ question: "1. **Screen**: New view\n2. **Docs**: Write help\nStart?" }],
+      },
+    ] as unknown as EnsembleChat["turnItems"];
+    const parts = waitingParts({ messages: [], turnItems }, [
+      { title: "Screen" },
+      { title: "API" },
+    ]);
+    expect(parts.map((p) => p.title)).toEqual(["Screen", "Docs"]);
+  });
   const messages = [message({ id: "plan", role: "assistant", text: PLAN })];
   const turnItems: EnsembleChat["turnItems"] = [];
 
@@ -888,6 +903,114 @@ describe("checker evidence", () => {
     expect(ensembleMembers({ subagents: [review(checked)], turnItems })[0]?.verification).toBe(
       "outdated",
     );
+  });
+
+  it("chooses the latest checker assignment even when it reuses the first chat", () => {
+    const first = review(checked);
+    const second = review(checked, {
+      childThreadId: screenAgent,
+      startedAt: at(6),
+      completedAt: at(7),
+    });
+    const checkers = ensembleMembers({ subagents: [first, second, recheck(finding)] });
+    expect(latestChecker(checkers)).toMatchObject({ threadId: dataAgent, problems: 2 });
+    expect(latestChecker([])).toBeUndefined();
+  });
+
+  it("selects the final assistant turn item when messages share a timestamp", () => {
+    const child = chat({
+      runs: [oldRun],
+      messages: [
+        message({ id: "final", runId: oldRun.id, role: "assistant", text: receipt }),
+        message({ id: "progress", runId: oldRun.id, role: "assistant", text: "Working." }),
+      ],
+      turnItems: [
+        cmd,
+        {
+          type: "assistant_message",
+          messageId: "final",
+          runId: oldRun.id,
+          ordinal: 9,
+          phase: "final_answer",
+        },
+        {
+          type: "assistant_message",
+          messageId: "progress",
+          runId: oldRun.id,
+          ordinal: 7,
+          phase: "commentary",
+        },
+      ] as unknown as EnsembleChat["turnItems"],
+    });
+    const [m] = ensembleMembers(
+      {
+        subagents: [
+          review("Problems: 0 Verification: complete…", {
+            prompt: assignment,
+            resultOmitted: true,
+          }),
+        ],
+      },
+      new Map([[dataAgent, child]]),
+    );
+    expect(m).toMatchObject({ report: "The fresh build passed.", verification: "complete" });
+  });
+
+  it("invalidates a check on a later changed checkpoint, not a late capture of the original run", () => {
+    const check = review(receipt, { prompt: assignment, startedAt: at(1) });
+    const checkRun = run("check", "q", 1, 5);
+    const checkedChat = chat({
+      runs: [checkRun],
+      turnItems: [{ ...cmd, runId: checkRun.id }] as unknown as EnsembleChat["turnItems"],
+    });
+    const source = (start: number, count: number) =>
+      chat({
+        runs: [{ ...run("edit", "edit", start, 8), ordinal: 2 }],
+        checkpoints: [
+          {
+            status: "ready",
+            appRunOrdinal: 2,
+            files: [],
+            filesTotal: { count },
+            capturedAt: at(8),
+          },
+        ] as unknown as EnsembleChat["checkpoints"],
+      });
+    const chats = new Map([[dataAgent, checkedChat]]);
+    const verdict = (start: number, count: number) =>
+      ensembleMembers({ ...source(start, count), subagents: [check] }, chats)[0]?.verification;
+    expect(verdict(0, 1)).toBe("complete");
+    expect(verdict(6, 0)).toBe("complete");
+    expect(verdict(6, 1)).toBe("outdated");
+    const work = task({ childThreadId: screenAgent, status: "completed", completedAt: at(1) });
+    chats.set(screenAgent, source(6, 1));
+    expect(ensembleMembers({ subagents: [check, work] }, chats)[0]?.verification).toBe("outdated");
+    chats.set(dataAgent, {
+      ...checkedChat,
+      runs: [checkRun, ...source(6, 1).runs],
+      checkpoints: source(6, 1).checkpoints,
+    });
+    expect(ensembleMembers({ subagents: [check] }, chats)[0]?.verification).toBe("outdated");
+  });
+
+  it("sees a later child run before the lead receives its new task", () => {
+    const work = task({
+      childThreadId: screenAgent,
+      status: "completed",
+      completedAt: at(0),
+      result: "Old result",
+    });
+    const check = review(receipt, { prompt: assignment });
+    const chats = new Map([
+      [screenAgent, chat({ runs: [run("next", "edit", 6, null)] })],
+      [
+        dataAgent,
+        chat({ runs: [oldRun], turnItems: [cmd] as unknown as EnsembleChat["turnItems"] }),
+      ],
+    ]);
+    const [worker, checker] = ensembleMembers({ subagents: [work, check] }, chats);
+    expect(worker).toMatchObject({ state: "again", report: null });
+    expect(checker?.verification).toBe("outdated");
   });
 
   it("requires a fresh check after later worker activity", () => {

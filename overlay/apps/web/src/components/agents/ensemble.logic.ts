@@ -38,6 +38,8 @@ export interface EnsembleMember {
   readonly title: string;
   readonly checker: boolean;
   readonly roleUnknown?: boolean;
+  /** The child started another run before its task arrived in the lead's projection. */
+  readonly childActive?: boolean;
   /** The first line of the latest task. */
   readonly brief: string;
   /** What the agent answered to its latest task. */
@@ -283,14 +285,27 @@ export function latestWords(chat: Pick<EnsembleChat, "messages">): string | null
 }
 
 /** The agent's last words in a run, once the run has ended. */
-function runReport(chat: Pick<EnsembleChat, "messages">, run: EnsembleChat["runs"][number]) {
+function runReport(
+  chat: Pick<EnsembleChat, "messages" | "turnItems">,
+  run: EnsembleChat["runs"][number],
+) {
   if (run.completedAt === null) return null;
-  return (
-    chat.messages.findLast(
-      (message) =>
-        message.role === "assistant" && message.runId === run.id && message.text.trim().length > 0,
-    ) ?? null
-  );
+  // T3 can deliver commentary and the answer at the same timestamp. The message
+  // array breaks ties by ID; turn items carry the actual execution order.
+  let last: Extract<EnsembleChat["turnItems"][number], { type: "assistant_message" }> | undefined;
+  for (const item of chat.turnItems) {
+    if (item.type !== "assistant_message" || item.runId !== run.id || item.streaming) continue;
+    if (!last || item.ordinal > last.ordinal) last = item;
+  }
+  const matches = (message: EnsembleChat["messages"][number]) =>
+    message.role === "assistant" && message.runId === run.id && message.text.trim().length > 0;
+  if (last) {
+    const answer = chat.messages.find(
+      (message) => message.id === last.messageId && matches(message),
+    );
+    if (answer) return answer;
+  }
+  return chat.messages.findLast(matches) ?? null;
 }
 
 const taskResult = ({ result }: EnsembleTask) =>
@@ -348,10 +363,67 @@ function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | un
   return { prompt, result: runReport(chat, run)?.text ?? result, run };
 }
 
+type EditHistory = Partial<Pick<EnsembleChat, "turnItems" | "checkpoints" | "runs">>;
+
+function latestEdit(chat: EditHistory, checker = false): number {
+  let last = -Infinity;
+  const changedIds = new Set<string>();
+  const changedOrdinals = new Set<number>();
+  for (const checkpoint of chat.checkpoints ?? []) {
+    if (checkpoint.status !== "ready" || !(checkpoint.files.length || checkpoint.filesTotal?.count))
+      continue;
+    if (checkpoint.runId != null) changedIds.add(checkpoint.runId);
+    else if (checkpoint.appRunOrdinal != null) changedOrdinals.add(checkpoint.appRunOrdinal);
+  }
+  for (const item of chat.turnItems ?? []) {
+    // observedCheck orders a checker’s own explicit edits relative to its final command.
+    if (!checker && item.type === "file_change" && item.status !== "failed") {
+      if (item.completedAt === null) return Infinity;
+      last = Math.max(last, DateTime.toEpochMillis(item.completedAt));
+    } else if (
+      item.type === "checkpoint" &&
+      item.status === "completed" &&
+      item.runId != null &&
+      (item.files.length || item.filesTotal?.count)
+    ) {
+      changedIds.add(item.runId);
+    }
+  }
+  // A run can begin before a review and capture its own earlier edits afterwards.
+  // Attribute shell edits to the run's start, never the capture time.
+  if (changedIds.size || changedOrdinals.size) {
+    for (const run of chat.runs ?? []) {
+      if (
+        run.startedAt !== null &&
+        run.status !== "rolled_back" &&
+        (changedIds.has(run.id) || changedOrdinals.has(run.ordinal))
+      ) {
+        last = Math.max(last, DateTime.toEpochMillis(run.startedAt));
+      }
+    }
+  }
+  return last;
+}
+
+/** A follow-up to an older checker can be newer than the last checker thread. */
+export function latestChecker(members: ReadonlyArray<EnsembleMember>): EnsembleMember | undefined {
+  let latest: EnsembleMember | undefined;
+  let time = -Infinity;
+  for (const member of members) {
+    if (!member.checker) continue;
+    const task = currentTask(member.tasks);
+    const start = DateTime.toEpochMillis(task.startedAt ?? task.updatedAt);
+    if (start > time || (start === time && memberTone(member) !== "done")) {
+      latest = member;
+      time = start;
+    }
+  }
+  return latest;
+}
+
 /** The agents the lead gave work to, in the order they started. */
 export function ensembleMembers(
-  chat: Pick<EnsembleChat, "subagents" | "historyIncomplete"> &
-    Partial<Pick<EnsembleChat, "turnItems">>,
+  chat: Pick<EnsembleChat, "subagents" | "historyIncomplete"> & EditHistory,
   chats: ReadonlyMap<string, EnsembleChat> = new Map(),
 ): ReadonlyArray<EnsembleMember> {
   const byKey = new Map<string, EnsembleTask[]>();
@@ -392,7 +464,16 @@ export function ensembleMembers(
       (roleMissing &&
         (compactCount !== undefined || PROBLEMS_LINE.test(result?.trimStart() ?? "")));
     const roleUnknown = roleMissing && !checker;
-    const state = memberState(tasks);
+    const end = summary.completedAt;
+    const childActive =
+      end !== null &&
+      memberChat?.runs.some(
+        (run) =>
+          run.startedAt !== null &&
+          run.completedAt === null &&
+          DateTime.toEpochMillis(run.startedAt) > DateTime.toEpochMillis(end),
+      ) === true;
+    const state = childActive ? "again" : memberState(tasks);
     const check = checker && state === "done" ? checkerReport(result ?? "") : null;
     return {
       key,
@@ -401,7 +482,8 @@ export function ensembleMembers(
       checker,
       roleUnknown,
       brief: taskBrief(prompt),
-      report: result === null ? null : excerpt(result) || null,
+      childActive,
+      report: childActive || result === null ? null : excerpt(result) || null,
       problems:
         check?.problems ??
         (check && compactCount && Number.isSafeInteger(Number(compactCount))
@@ -418,28 +500,14 @@ export function ensembleMembers(
     };
   });
   // A worker can be sent back for fixes in the same thread after a successful review.
-  let lastWork = -Infinity;
-  for (const item of chat.turnItems ?? []) {
-    if (item.type === "file_change" && item.status !== "failed") {
-      lastWork =
-        item.completedAt === null
-          ? Infinity
-          : Math.max(lastWork, DateTime.toEpochMillis(item.completedAt));
-    }
-  }
+  let lastWork = latestEdit(chat);
   for (const member of members) {
+    const child = chats.get(member.key);
+    if (child) lastWork = Math.max(lastWork, latestEdit(child, member.checker));
+    if (member.childActive) lastWork = Infinity;
     if (member.checker) continue;
     const end = currentTask(member.tasks).completedAt;
     lastWork = end === null ? Infinity : Math.max(lastWork, DateTime.toEpochMillis(end));
-    // The child's projection may show a correction before the parent gets its follow-up.
-    for (const item of chats.get(member.key)?.turnItems ?? []) {
-      if (item.type === "file_change" && item.status !== "failed") {
-        lastWork =
-          item.completedAt === null
-            ? Infinity
-            : Math.max(lastWork, DateTime.toEpochMillis(item.completedAt));
-      }
-    }
   }
   return members.map((member) => {
     const start = currentTask(member.tasks).startedAt;
@@ -470,7 +538,18 @@ export function waitingParts(
   chat: Pick<EnsembleChat, "messages" | "turnItems">,
   members: ReadonlyArray<Pick<EnsembleMember, "title">>,
 ): ReadonlyArray<PlannedPart> {
-  // The plan comes inside the question whether to start; without a question tool, in a message.
+  // During approval no member of this proposal has started yet. A previous
+  // ensemble in this chat may have used some or all of the same titles.
+  const open = chat.turnItems.findLast(
+    (item) =>
+      item.type === "user_input_request" &&
+      isOrchestrationV2WorkActive(item.status) &&
+      item.questions.some((q) => plannedParts(q.question).length > 0),
+  );
+  if (open?.type === "user_input_request") {
+    return open.questions.flatMap((q) => plannedParts(q.question));
+  }
+  // Without an open request, match the plan to the agents already started.
   const plans = [
     ...chat.messages.flatMap(({ role, text }) => (role === "assistant" ? [text] : [])),
     ...chat.turnItems.flatMap((item) =>
@@ -591,7 +670,7 @@ function questionMessages(
 }
 
 /** What the lead said to the user: the end of each run they started, and of the last one. */
-function leadReports(chat: Pick<EnsembleChat, "messages" | "runs" | "subagents">) {
+function leadReports(chat: Pick<EnsembleChat, "messages" | "runs" | "subagents" | "turnItems">) {
   const byId = new Map(chat.messages.map((message) => [message.id, message]));
   const tasks = ownTasks(chat);
   return chat.runs.flatMap((run): EnsembleMessage[] => {
