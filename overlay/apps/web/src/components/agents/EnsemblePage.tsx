@@ -13,7 +13,6 @@ import {
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
-import { resolveSubagentStopTarget } from "@t3tools/client-runtime/state/thread-subagents";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -32,7 +31,7 @@ import {
   ScanSearchIcon,
   SquareIcon,
 } from "lucide-react";
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
 import { isElectron } from "~/env";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -82,6 +81,7 @@ import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
 import { teamCost, turnsCost, type CostEstimate, type ModelRates } from "./spend.logic";
 import { ensembleReport } from "./ensembleReport";
+import { ensembleStopPlan, remoteStopPending } from "./ensembleStop";
 import { useModelRates } from "./useModelRates";
 
 const TEAM_COLUMNS = 3;
@@ -286,18 +286,24 @@ function MemberCard({
     member.problems !== null && member.problems > 0
       ? gt({ context: "problems a checking agent found" })`Found: ${{ count: member.problems }}`
       : null;
-  const status = needsYou
-    ? gt`Needs approval`
-    : asks
-      ? gt({ context: "agent that asked its lead a question" })`Has a question`
-      : {
-          working: gt({ context: "agent status" })`Working`,
-          again: gt({ context: "agent that got a second task on the same part" })`Improving`,
-          done: findings ?? coverage ?? gt({ context: "agent status" })`Done`,
-          failed: gt({ context: "agent status" })`Failed`,
-          stopped: gt({ context: "agent status" })`Stopped`,
-        }[member.state];
-  const tone: Tone = needsYou ? "needsYou" : memberTone(member);
+  const stopUnconfirmed = member.tasks.some(remoteStopPending);
+  const status = stopUnconfirmed
+    ? gt`Stop not confirmed`
+    : needsYou
+      ? gt`Needs approval`
+      : asks
+        ? gt({ context: "agent that asked its lead a question" })`Has a question`
+        : {
+            working: gt({ context: "agent status" })`Working`,
+            again: gt({ context: "agent that got a second task on the same part" })`Improving`,
+            held: gt({ context: "agent status" })`Queued`,
+            done: member.roleUnknown
+              ? gt({ context: "checker status" })`Unconfirmed`
+              : (findings ?? coverage ?? gt({ context: "agent status" })`Done`),
+            failed: gt({ context: "agent status" })`Failed`,
+            stopped: gt({ context: "agent status" })`Stopped`,
+          }[member.state];
+  const tone: Tone = stopUnconfirmed ? "unverified" : needsYou ? "needsYou" : memberTone(member);
   return (
     <AgentCard
       icon={member.checker ? <ScanSearchIcon /> : <CodeXmlIcon />}
@@ -581,7 +587,7 @@ export function EnsemblePage({ leadRef }: { readonly leadRef: ScopedThreadRef })
           </div>
         </>
       ) : (
-        <Ensemble leadRef={leadRef} shell={shell} snapshot={snapshot} />
+        <Ensemble key={leadRef.threadId} leadRef={leadRef} shell={shell} snapshot={snapshot} />
       )}
     </SidebarInset>
   );
@@ -606,7 +612,10 @@ function Ensemble({
   });
   const interrupt = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const [answering, setAnswering] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [stopPhase, setStopPhase] = useState<"pending" | "unconfirmed" | null>(null);
+  const supportsThreadStop =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+      .threadStop === true;
   const [visibleCount, setVisibleCount] = useState(60);
 
   const workers = members.filter((member) => !member.checker);
@@ -621,7 +630,19 @@ function Ensemble({
     leadStatus === "preparing" ||
     leadStatus === "working" ||
     (leadStatus === "waiting" && activeMembers.length === 0);
-  const working = leadRuns || requests.length > 0 || activeMembers.length > 0;
+  const leadActive =
+    leadRuns || requests.length > 0 || shell.hasPendingApprovals || shell.hasPendingUserInput;
+  const stopPlan = ensembleStopPlan(leadRef.threadId, leadActive, members, supportsThreadStop);
+  const working = stopPlan.targets.length > 0 || stopPlan.unsupported;
+  // Dispatch acknowledges the request. Keep waiting until the projection shows no outstanding work.
+  if (!working && stopPhase !== null) setStopPhase(null);
+  const stopping = stopPhase === "pending";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The stop acknowledgement timer must be cancelled on unmount or completion.
+  useEffect(() => {
+    if (!stopping) return;
+    const timer = window.setTimeout(() => setStopPhase("unconfirmed"), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [stopping]);
   const planning = members.length === 0;
   const finished = !working && !planning && shell.latestRun?.status === "completed";
   const failed = !working && shell.latestRun?.status === "failed";
@@ -674,22 +695,16 @@ function Ensemble({
     return reportFailure(result, gt`Could not send the answer`);
   };
   const stopAll = async () => {
-    setStopping(true);
-    // The lead goes first, so that it does not start new work in place of a stopped agent.
-    const targets = [
-      ...(leadRuns || requests.length > 0 ? [{ threadId: leadRef.threadId }] : []),
-      ...activeMembers.flatMap((member) => {
-        const target = resolveSubagentStopTarget(member.tasks.at(-1)!);
-        return target === null ? [] : [target.input];
-      }),
-    ];
-    let stopped = true;
-    for (const input of targets) {
+    setStopPhase("pending");
+    let incomplete = stopPlan.unsupported;
+    for (const input of stopPlan.targets) {
       const result = await interrupt({ environmentId, input });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) stopped = false;
+      if (result._tag === "Failure") incomplete = true;
     }
-    setStopping(false);
-    if (!stopped) toastManager.add({ type: "error", title: gt`Could not stop every agent` });
+    if (incomplete) {
+      setStopPhase("unconfirmed");
+      toastManager.add({ type: "error", title: gt`Could not stop every agent` });
+    }
   };
   const openChat = (threadId: ThreadId) =>
     void navigate({
@@ -713,9 +728,12 @@ function Ensemble({
     ));
   // A fresh checker takes over after fixes. Earlier findings stay on their own cards.
   const finalCheck = checkers.at(-1);
-  const verified = !showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done");
+  const verified =
+    !lead.historyIncomplete &&
+    !members.some((member) => member.roleUnknown) &&
+    (!showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done"));
   const leadTone: Tone =
-    requests.length > 0 || shell.hasPendingApprovals
+    requests.length > 0 || shell.hasPendingApprovals || shell.hasPendingUserInput
       ? "needsYou"
       : leadRuns
         ? "working"
@@ -752,10 +770,10 @@ function Ensemble({
             </span>
           ) : null}
         </span>
-        {runningCount > 0 && canOperate ? (
+        {working && canOperate ? (
           <Button size="sm" variant="outline" disabled={stopping} onClick={() => void stopAll()}>
             {stopping ? <Spinner size="sm" /> : <SquareIcon />}
-            <T>Stop all</T>
+            {stopping ? gt`Stopping…` : <T>Stop all</T>}
           </Button>
         ) : null}
       </EnsembleHeader>
@@ -763,6 +781,12 @@ function Ensemble({
         <div className="flex h-full flex-col overflow-y-auto @min-[50rem]/page:flex-row @min-[50rem]/page:overflow-hidden">
           <div className="@container/map scrollbar-gutter-both min-w-0 flex-1 @min-[50rem]/page:overflow-y-auto">
             <div className="mx-auto flex max-w-4xl flex-col p-4 @min-[35rem]/map:p-5">
+              {stopPhase === "unconfirmed" ? (
+                <p
+                  role="alert"
+                  className="mb-3 text-sm text-warning-foreground"
+                >{gt`Stop not confirmed`}</p>
+              ) : null}
               <AgentCard
                 icon={<NetworkIcon />}
                 title={gt({ context: "the agent that leads a team of agents" })`Lead`}

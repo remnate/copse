@@ -188,6 +188,34 @@ describe("ensembleMembers", () => {
     ]);
   });
 
+  it("retains a compacted checker's findings before its thread is loaded", () => {
+    const check = task({
+      childThreadId: dataAgent,
+      status: "completed",
+      completedAt: at(7),
+      prompt: "",
+      promptOmitted: true,
+      result: "Problems: 2\nVerification: complete\n\nTwo defects.",
+    });
+    const [member] = ensembleMembers({ subagents: [check] });
+    expect(member).toMatchObject({ checker: true, problems: 2 });
+    expect(memberTone(member!)).toBe("failed");
+    const [short] = ensembleMembers({
+      subagents: [
+        {
+          ...check,
+          result: "Problems: 2 Verification: complete Two faults …",
+          resultOmitted: true,
+        },
+      ],
+    });
+    expect(short).toMatchObject({ checker: true, problems: 2, verification: "unconfirmed" });
+    const [unknown] = ensembleMembers({
+      subagents: [{ ...check, result: "Compacted preview", resultOmitted: true }],
+    });
+    expect(memberTone(unknown!)).toBe("unverified");
+  });
+
   it("joins the tasks of one agent and marks its second one", () => {
     const members = ensembleMembers({
       subagents: [
@@ -448,6 +476,44 @@ it("puts an answered question on the board and leaves an open one to its card", 
   ]);
 });
 
+it("attributes replies to the answering agent and preserves similar user text", () => {
+  const leadChat = chat({
+    messages: [
+      message({ id: "async-answer:req", text: "Start?\nYes", createdAt: at(3) }),
+      message({ id: "independent", text: "Start? Another task.", createdAt: at(4) }),
+    ],
+    runtimeRequests: [
+      {
+        id: "req",
+        kind: "user_input",
+        createdAt: at(1),
+        resolvedAt: at(2),
+        status: "resolved",
+        answers: { q: "Yes" },
+      },
+    ] as unknown as EnsembleChat["runtimeRequests"],
+    turnItems: [
+      {
+        type: "user_input_request",
+        requestId: "req",
+        questions: [{ question: "Start?", id: "q", options: [] }],
+        answeredBy: { threadId: dataAgent },
+      },
+    ] as unknown as EnsembleChat["turnItems"],
+  });
+  const board = ensembleBoard({
+    leadThreadId: lead,
+    lead: leadChat,
+    members: [],
+    chats: new Map(),
+  });
+  expect(board.map(({ from, to, text }) => [from, to, text])).toEqual([
+    ["you", "lead", "Start? Another task."],
+    [{ member: dataAgent }, "lead", "Yes"],
+    ["lead", { member: dataAgent }, "Start?"],
+  ]);
+});
+
 it("counts each changed file once, also when the list arrives cut", () => {
   const checkpoint = (paths: ReadonlyArray<string>, extra: object = {}) => ({
     status: "ready",
@@ -564,6 +630,51 @@ describe("checker evidence", () => {
       new Map([[dataAgent, staleChat]]),
     );
     expect(current).toMatchObject({ problems: 2, report: "Two broken paths." });
+  });
+
+  it("treats shell wrapping and successful guard receipts as equivalent evidence", () => {
+    const wrapped = { ...cmd, input: "/bin/zsh -lc '" + cmd.input + "'" };
+    expect(memberTone(checkedMember([wrapped]))).toBe("done");
+    expect(memberTone(checkedMember([{ ...wrapped, input: wrapped.input + "; true" }]))).toBe(
+      "unverified",
+    );
+    expect(
+      memberTone(
+        checkedMember([{ ...cmd, input: cmd.input.replace(".local/share/copse", "project") }]),
+      ),
+    ).toBe("unverified");
+    const claude = {
+      ...cmd,
+      exitCode: undefined,
+      outputOmitted: false,
+      output: "All tests passed\nVerified snapshot " + digest + "\n",
+    };
+    expect(memberTone(checkedMember([claude]))).toBe("done");
+    expect(
+      memberTone(checkedMember([{ ...claude, output: "Verified snapshot " + "0".repeat(64) }])),
+    ).toBe("unverified");
+    expect(memberTone(checkedMember([{ ...claude, exitCode: 1 }]))).toBe("unverified");
+  });
+
+  it("withholds success while a later edit could be folded away", () => {
+    const folded = { ...cmd, deferredWork: { cursor: "hidden", itemCount: 151, lastOrdinal: 151 } };
+    expect(memberTone(checkedMember([folded]))).toBe("unverified");
+    expect(memberTone(checkedMember([folded, cmd]))).toBe("unverified");
+    const child = chat({
+      runs: [oldRun],
+      turnItems: [cmd] as unknown as EnsembleChat["turnItems"],
+    });
+    const [m] = ensembleMembers(
+      { subagents: [review(receipt, { prompt: assignment })] },
+      new Map([[dataAgent, { ...child, historyIncomplete: true }]]),
+    );
+    expect(memberTone(m!)).toBe("unverified");
+  });
+
+  it("uses event order after history pages are appended", () => {
+    const change = { type: "file_change", runId: oldRun.id, ordinal: 12 };
+    expect(memberTone(checkedMember([change, { ...cmd, ordinal: 11 }]))).toBe("unverified");
+    expect(memberTone(checkedMember([{ ...cmd, ordinal: 13 }, change]))).toBe("done");
   });
 
   it("does not reuse an old answer when the latest run has no report", () => {

@@ -2893,8 +2893,9 @@ index 11e979607a..e850ab0ea8 100644
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -1,3 +1,11 @@
+@@ -1,3 +1,12 @@
  {
++  "585902b2813c9453": "Остановка не подтверждена",
 +  "d08276ddff545753": "Нет оценки",
 +  "2f66f40c1181a299": "Частично",
 +  "e4ffe3d22d180e9c": "Оценка по тарифам API. Расход по подписке может отличаться.",
