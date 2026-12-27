@@ -40,7 +40,7 @@ One agent leads, two or three do the work, and one checks the result at the end.
 
 A plan starts with `Ensemble` on its own line. Each approved title needs its own worker. Follow-up questions keep the current team. A conflicting result from an overlapping check requires a fresh review after both finish.
 
-A green checker card requires a complete report, zero problems and a successful recorded check on the assigned snapshot. A missing command, incomplete coverage or an older report cannot certify a result. Another worker task or an observed edit by the lead calls for a new check. The board cannot judge test quality or detect arbitrary edits outside T3.
+A green checker card requires a complete report, zero problems and a successful recorded check on the assigned snapshot. A missing command, incomplete coverage or an older report cannot certify a result. A later shell command can invalidate a check even if the final diff is empty. A missing worker response or a reported model mismatch blocks team success. The board cannot judge test quality or detect arbitrary edits outside T3.
 
 The lead batches disjoint changes and gives each new checker the agreed requirements before sharing findings. Install the [local helpers](tools/README.md) alongside either skill for integration, title checks, isolated test commands and explicit file selection. Checks need Python 3.11+, Linux and Bubblewrap with temporary overlays. Only commands sent through the helper are isolated.
 
@@ -60,14 +60,14 @@ mkdir -p ~/.agents/skills
 cp -R skills/codex/ensemble ~/.agents/skills/
 ```
 
-Open your project in T3 Code and start a Codex chat with **GPT-6.3 Astra** and **Ultra** selected. The current chat leads the team. The skill checks the selection before delegating. Both Codex and Claude Code must be available to the project.
+Open your project in T3 Code and start a Codex chat with **GPT-6.3 Astra** and **Ultra** selected. The current chat leads the team. The skill checks the selection before delegating. Both Codex and Claude Code must be available to the project. During planning the low-limit notice uses the lowest reported allowance across both target models. Missing account data cannot establish availability.
 
 | Role | Model | Effort |
 | --- | --- | --- |
 | Lead, researcher and independent checker | GPT-6.3 Astra | Ultra |
 | Implementer | Claude Opus 5.6 | XHigh |
 
-For example, send `$ensemble Review the frontend and backend without editing files`. Reviewers work in the same checkout and report findings. For implementation tasks the lead can assign separate worktrees. The team starts after you approve the plan.
+For example, send `$ensemble Review the frontend and backend without editing files`. Reviewers work in the same checkout and report findings. For implementation the lead can use separate worktrees on a clean checkout. A shared Git checkout uses an explicit baseline and checks the index and files outside the assigned paths before verification. The team starts after you approve the plan.
 
 ### Claude Code lead
 
