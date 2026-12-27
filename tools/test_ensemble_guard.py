@@ -2,11 +2,13 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("ensemble-guard.py").resolve()
 
@@ -69,6 +71,37 @@ class HandoffTests(unittest.TestCase):
         digest = self.guard("snapshot")
         self.guard("verify", digest, "--", "false", ok=False)
         self.assertIn(digest, self.guard("verify", digest, "--", "grep", "start", "a"))
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
+    def test_mixed_output_folder_keeps_tracked_inputs_only(self):
+        paths = ["dist", "pkg/.build", "dist/subfolder"]
+        for folder in paths:
+            path = self.work / folder
+            path.mkdir(parents=True)
+            (path / ".gitkeep").touch()
+            (path / "source").write_text("current")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Tracked sources below output directories")
+        (self.work / ".gitignore").write_text("dist/*\npkg/.build/*\n")
+        digest = self.guard("snapshot")
+        for folder in paths:
+            path = self.work / folder
+            (path / "ignored").mkdir()
+            for name in ["old test.js", "ignored/other.js"]:
+                (path / name).write_text("old")
+        self.assertEqual(digest, self.guard("snapshot"))
+        for folder in paths:
+            self.guard("verify", digest, "--", "test", "-f", folder + "/.gitkeep")
+            self.guard("verify", digest, "--", "grep", "current", folder + "/source")
+            for name in ["old test.js", "ignored/other.js"]:
+                self.guard("verify", digest, "--", "test", "-e", folder + "/" + name, ok=False)
+                self.assertEqual((self.work / folder / name).read_text(), "old")
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
+    def test_diagnostics_appear_before_the_verification_marker(self):
+        digest = self.guard("snapshot")
+        result = self.guard("verify", digest, "--", "sh", "-c", "echo warning >&2")
+        self.assertEqual(result.splitlines(), ["warning", "Verified snapshot " + digest])
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
     def test_hide_ignored_build_outputs_but_keep_dependencies(self):
@@ -179,6 +212,67 @@ class HandoffTests(unittest.TestCase):
         self.parts[0]["commit"] = self.git("rev-parse", "One")
         self.save()
         return initial
+
+    def test_full_revert_does_not_make_old_worker_commit_new_again(self):
+        self.parts = self.parts[:1]
+        self.branches()
+        first = self.parts[0]["commit"]
+        self.git("switch", "-q", "One")
+        self.git("revert", "--no-edit", first)
+        undo = self.git("rev-parse", "HEAD")
+        self.file.write_text("replacement")
+        self.git("commit", "-qam", "Use replacement")
+        next_tip = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "integration")
+        for tip, allowed in [(first, True), (undo, True), (first, False), (next_tip, True)]:
+            self.parts[0]["commit"] = tip
+            self.save()
+            self.guard("integrate", self.plan, ok=allowed)
+            if tip == undo or not allowed:
+                self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.file.read_text(), "replacement")
+
+    def test_patch_ignores_user_prefix_and_whitespace_settings(self):
+        (self.work / "src").mkdir()
+        nested = self.work / "src/a"
+        nested.write_bytes(self.file.read_bytes())
+        self.git("add", "src/a")
+        self.git("commit", "-qm", "Start nested file")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-qc", "writer")
+        nested.write_bytes(b"new  \n")
+        self.git("commit", "-qam", "Update nested file")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "integration")
+        self.git("config", "diff.noprefix", "true")
+        self.git("config", "apply.whitespace", "fix")
+        self.parts = [{"owner": "writer", "files": ["src/a"], "commit": tip}]
+        self.save()
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.git("write-tree"), self.git("rev-parse", tip+"^{tree}"))
+        self.assertEqual(self.file.read_text(), "start\n")
+        self.assertEqual(nested.read_bytes(), b"new  \n")
+
+    def test_wrong_patch_bytes_rejected_before_staging(self):
+        self.branches()
+        guard = runpy.run_path(str(SCRIPT))
+        git = guard["git"]
+
+        def corrupt(*args, **kwargs):
+            result = git(*args, **kwargs)
+            return result.replace(b"+new\n", b"+wrong\n") if "--binary" in args else result
+
+        old = Path.cwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(
+            guard["check_batch"].__globals__, git=corrupt
+        ), tempfile.TemporaryFile() as receipt:
+            with self.assertRaisesRegex(ValueError, "candidate"):
+                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+            self.assertEqual(receipt.tell(), 0)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.file.read_text(), "start\n")
 
     def test_incremental_fix_without_reset_or_lead_commit(self):
         old = self.prepare_updates()
