@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import runpy
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ class HandoffTests(unittest.TestCase):
         self.work = Path(tmp.name) / "fixture"
         self.work.mkdir()
         self.plan = self.work.parent / "plan.json"
+        self.receipt = self.work / ".git/copse-integration.lock"
         self.env = dict(PATH=os.environ["PATH"], HOME=tmp.name, GIT_CONFIG_NOSYSTEM="1")
         self.git("init", "-q", "-b", "integration")
         self.git("config", "user.name", "Fixture")
@@ -271,6 +273,124 @@ class HandoffTests(unittest.TestCase):
         self.guard("integrate", late, ok=False)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_same_stat_local_change_survives_initial_and_incremental_batches(self):
+        self.parts = self.parts[:1]
+        self.branches()
+        self.git("switch", "-q", "One")
+        self.file.write_text("fixed\n")
+        self.git("commit", "-qam", "Refine")
+        self.git("switch", "-q", "integration")
+        self.git("config", "core.trustctime", "false")
+        for replacement, result in [("LOCAL!", "new\n"), ("MINE", "fixed\n")]:
+            before = self.file.read_bytes()
+            initial = self.git("write-tree")
+            stamp = (1680000000, 1680000000)
+            os.utime(self.file, stamp)
+            self.git("update-index", "--refresh")
+            self.file.write_text(replacement)
+            os.utime(self.file, stamp)
+            self.assertNotEqual(self.git("rev-parse", ":a"), self.git("hash-object", "a"))
+            self.guard("integrate", self.plan, ok=False)
+            self.assertEqual(self.file.read_text(), replacement)
+            self.assertEqual(self.git("write-tree"), initial)
+            self.file.write_bytes(before)
+            self.guard("integrate", self.plan)
+            self.assertEqual(self.file.read_text(), result)
+            self.parts[0]["commit"] = self.git("rev-parse", "One")
+            self.save()
+
+    def test_content_check_respects_worktree_filters_and_line_endings(self):
+        (self.work / ".gitattributes").write_text("a text eol=crlf filter=marks\n")
+        self.git("config", "filter.marks.clean", "sed 's/^display //g'")
+        self.git("config", "filter.marks.smudge", "sed 's/^/display /g'")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "Normalize working copy")
+        self.base = self.git("rev-parse", "HEAD")
+        self.parts = self.parts[:1]
+        self.branches()
+        self.assertEqual(self.file.read_bytes(), b"display start\r\n")
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.git("show", ":a"), "new")
+        self.assertEqual(self.file.read_bytes(), b"display new\r\n")
+
+    def test_short_receipt_write_fails_before_publication(self):
+        self.parts = self.parts[:1]
+        self.branches()
+        initial = self.git("write-tree")
+
+        def limit_writes():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (165, 165))
+
+        failure = subprocess.run([sys.executable, "-I", SCRIPT, "integrate", self.plan],
+                                 cwd=self.work, env=self.env, capture_output=True,
+                                 preexec_fn=limit_writes, timeout=12)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertEqual(self.git("write-tree"), initial)
+        self.assertEqual(self.file.read_text(), "start\n")
+        self.assertFalse(self.receipt.exists())
+        self.assertFalse(self.receipt.with_suffix(".pending").exists())
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.file.read_text(), "new\n")
+        self.assertEqual(json.loads(self.receipt.read_bytes())["tree"], self.git("write-tree"))
+
+    def test_failed_history_rename_recovers_tips_for_the_next_update(self):
+        self.prepare_updates()
+        prior = self.receipt.read_bytes()
+        guard = runpy.run_path(str(SCRIPT))
+        replace = os.replace
+
+        def fail_receipt(source, destination):
+            if Path(destination) == self.receipt:
+                raise OSError("receipt rename failed")
+            replace(source, destination)
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch("os.replace", side_effect=fail_receipt):
+            with self.assertRaisesRegex(OSError, "receipt rename failed"):
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+        self.assertEqual(self.receipt.read_bytes(), prior)
+        self.assertEqual(self.git("show", ":a"), "fixed")
+        pending = self.receipt.with_suffix(".pending")
+        prepared = pending.read_bytes()
+        self.assertEqual(json.loads(prepared)["tree"], self.git("write-tree"))
+        # A foreign staged tree cannot decide which side of the rename we reached.
+        self.file.write_text("other\n")
+        self.git("add", "a")
+        self.guard("integrate", self.plan, ok=False)
+        self.assertEqual(pending.read_bytes(), prepared)
+        self.assertEqual(self.receipt.read_bytes(), prior)
+        self.assertEqual(self.git("show", ":a"), "other")
+        self.file.write_text("fixed\n")
+        self.git("add", "a")
+        self.parts[1]["commit"] = self.git("rev-parse", "Two")
+        self.save()
+        self.guard("integrate", self.plan)
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.git("show", ":b"), "fixed")
+        self.guard("integrate", self.plan, ok=False)
+
+    def test_pending_write_before_index_replace_preserves_previous_receipt(self):
+        self.prepare_updates()
+        prior = self.receipt.read_bytes()
+        guard = runpy.run_path(str(SCRIPT))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch("os.fsync", side_effect=OSError("full")):
+            with self.assertRaisesRegex(OSError, "full"):
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+        self.assertEqual(self.receipt.read_bytes(), prior)
+        self.assertEqual(self.git("show", ":a"), "new")
+        self.assertEqual(self.file.read_text(), "new\n")
+        self.assertFalse(list(self.receipt.parent.glob("copse-receipt-*")))
+        pending = self.receipt.with_suffix(".pending")
+        self.assertFalse(pending.exists())
+        # Reopen over a complete journal left before any files moved.
+        pending.write_text(json.dumps(dict(previous=self.git("write-tree"), tree=self.base)))
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.git("show", ":a"), "fixed")
+        self.assertFalse(pending.exists())
+
     def test_refresh_mtime_and_pin_context(self):
         self.file.write_text("one\ntwo\nthree\n")
         self.git("commit", "-qam", "Initial lines")
@@ -327,10 +447,10 @@ class HandoffTests(unittest.TestCase):
         for data in (b"local\n", b"new\n", b"new\r\n"):
             with self.subTest(data=data), patch.dict(os.environ, self.env, clear=True), patch.dict(
                 guard["check_batch"].__globals__, git=insert
-            ), tempfile.TemporaryFile() as receipt:
+            ):
                 with self.assertRaises(FileExistsError):
-                    guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
-                self.assertEqual(receipt.tell(), 0)
+                    guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+                self.assertFalse(self.receipt.exists())
                 self.assertEqual(new.read_bytes(), data)
                 self.assertEqual(self.file.read_text(), "start\n")
                 self.assertEqual(self.git("write-tree"), initial)
@@ -341,11 +461,11 @@ class HandoffTests(unittest.TestCase):
         guard = runpy.run_path(str(SCRIPT))
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.work)
-        with patch.dict(os.environ, self.env, clear=True), tempfile.TemporaryFile() as receipt:
+        with patch.dict(os.environ, self.env, clear=True):
             with patch("os.link", side_effect=OSError("no hard links")):
                 with self.assertRaisesRegex(OSError, "no hard links"):
-                    guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
-            self.assertEqual(receipt.tell(), 0)
+                    guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+            self.assertFalse(self.receipt.exists())
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertFalse(list((self.work / ".git").glob("copse-recovery-*")))
 
@@ -369,10 +489,10 @@ class HandoffTests(unittest.TestCase):
         os.chdir(self.work)
         with patch.dict(os.environ, self.env, clear=True), patch.dict(
             guard["check_batch"].__globals__, git=recreate
-        ), tempfile.TemporaryFile() as receipt, patch("sys.stderr") as err:
+        ), patch("sys.stderr") as err:
             with self.assertRaisesRegex(ValueError, "concurrent modification"):
-                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
-            self.assertEqual(receipt.tell(), 0)
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+            self.assertFalse(self.receipt.exists())
             self.assertIn("copse-recovery-", str(err.write.call_args_list))
         self.assertEqual(self.file.read_text(), "new writer\n")
         backups = list((self.work / ".git").glob("copse-recovery-*/*"))
@@ -396,25 +516,29 @@ class HandoffTests(unittest.TestCase):
         guard = runpy.run_path(str(SCRIPT))
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.work)
-        with patch.dict(os.environ, self.env, clear=True), tempfile.TemporaryFile() as receipt:
+        with patch.dict(os.environ, self.env, clear=True):
             for tip in (first, revert):
                 initial = self.git("write-tree")
                 self.parts = [dict(owner="One", files=["a", "a/b", "a/link"], commit=tip)]
                 self.save()
                 plan = guard["read_plan"](self.plan)
-                receipt.seek(0)
-                saved = receipt.read()
-                receipt.seek(0)
-                with patch("os.replace", side_effect=OSError("cannot publish index")):
+                saved = self.receipt.read_bytes() if self.receipt.exists() else None
+                replace = os.replace
+
+                def fail_index(source, destination):
+                    if Path(destination) == self.work / ".git/index":
+                        raise OSError("cannot publish index")
+                    replace(source, destination)
+
+                with patch("os.replace", side_effect=fail_index):
                     with self.assertRaisesRegex(OSError, "cannot publish index"):
-                        guard["check_batch"](plan, receipt, self.plan)
-                receipt.seek(0)
-                self.assertEqual(receipt.read(), saved)
+                        guard["check_batch"](plan, self.receipt, self.plan)
+                self.assertEqual(self.receipt.read_bytes() if self.receipt.exists() else None, saved)
+                self.assertFalse(self.receipt.with_suffix(".pending").exists())
                 self.assertEqual(self.git("write-tree"), initial)
                 self.assertEqual(self.git("diff"), "")
                 self.assertFalse((self.work / ".git/index.lock").exists())
-                receipt.seek(0)
-                guard["check_batch"](plan, receipt, self.plan)
+                guard["check_batch"](plan, self.receipt, self.plan)
                 self.assertEqual(self.git("write-tree"), self.git("rev-parse", tip + "^{tree}"))
                 if tip == first:
                     self.assertTrue(os.access(nested, os.X_OK))
@@ -438,10 +562,10 @@ class HandoffTests(unittest.TestCase):
         os.chdir(self.work)
         with patch.dict(os.environ, self.env, clear=True), patch.dict(
             guard["check_batch"].__globals__, git=fail
-        ), tempfile.TemporaryFile() as receipt:
+        ):
             with self.assertRaises(subprocess.CalledProcessError):
-                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
-            self.assertEqual(receipt.tell(), 0)
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+            self.assertFalse(self.receipt.exists())
         self.assertEqual(self.file.read_text(), "start\n")
         self.assertEqual((self.work / "b").read_text(), "concurrent edit\n")
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
@@ -491,9 +615,9 @@ class HandoffTests(unittest.TestCase):
         os.chdir(self.work)
         with patch.dict(os.environ, self.env, clear=True), patch.dict(
             guard["check_batch"].__globals__, git=fail
-        ), tempfile.TemporaryFile() as receipt:
+        ):
             with self.assertRaises(subprocess.CalledProcessError):
-                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
         self.assertEqual(self.file.read_text(), "start\n")
         self.assertFalse(new.exists())
         self.assertEqual(self.git("status", "--porcelain"), "")
@@ -512,10 +636,10 @@ class HandoffTests(unittest.TestCase):
         os.chdir(self.work)
         with patch.dict(os.environ, self.env, clear=True), patch.dict(
             guard["check_batch"].__globals__, git=corrupt
-        ), tempfile.TemporaryFile() as receipt:
+        ):
             with self.assertRaisesRegex(ValueError, "candidate"):
-                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
-            self.assertEqual(receipt.tell(), 0)
+                guard["check_batch"](guard["read_plan"](self.plan), self.receipt, self.plan)
+            self.assertFalse(self.receipt.exists())
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.file.read_text(), "start\n")
 
