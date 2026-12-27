@@ -70,3 +70,60 @@ it("keeps unpriced token counts and excludes unfinished intervals", () => {
   expect(report.end).toBeNull();
   expect(report.metrics).toMatchObject({ tokens: 15, cost_usd: null });
 });
+
+it("does not count completed work without provider turns as free", () => {
+  const child = { ...chat, providerTurns: [] };
+  const report = ensembleReport(chat, [member], new Map([[secret, child]]), [], rates);
+  expect(report.cost).toMatchObject({ complete: false, usd: 20 });
+  expect(report.metrics).toMatchObject({ cost_usd: null, tokens: null });
+});
+
+it("withholds counts and final checks for folded or unavailable history", () => {
+  const complete = { ...member, verification: "complete" as const };
+  for (const child of [
+    {
+      ...chat,
+      turnItems: [
+        {
+          ...chat.turnItems[0],
+          deferredWork: { itemCount: 151, cursor: "next", lastOrdinal: 151 },
+        },
+      ],
+    } as unknown as EnsembleChat,
+    { ...chat, historyIncomplete: true },
+  ]) {
+    const report = ensembleReport(chat, [complete], new Map([[secret, child]]), [], rates);
+    expect(report.metrics.tools).toBeNull();
+    expect(report.participants[1]?.tools).toBeNull();
+    expect(report.checks[0]?.status).toBe("unknown");
+    expect(report.notes.join(" ")).toContain("непол");
+  }
+});
+
+it("marks a live export with open intervals as incomplete", () => {
+  const live = {
+    ...chat,
+    runs: [...chat.runs, { startedAt: DateTime.makeUnsafe(10), completedAt: null }],
+  } as unknown as EnsembleChat;
+  const report = ensembleReport(live, [], new Map(), [], rates);
+  expect(report.participants[0]).toMatchObject({ intervalsComplete: false, end: null });
+  expect(report.end).toBeNull();
+});
+
+it("marks unknown roles as unresolved instead of identifying a worker", () => {
+  const unresolved = { ...member, checker: false, roleUnknown: true };
+  const report = ensembleReport(chat, [unresolved], new Map(), [], rates);
+  expect(report.participants[1]?.role).toBe("Роль неизвестна");
+});
+
+it("withholds the base estimate for a fast run without a matching speed tariff", () => {
+  const fast = {
+    ...chat,
+    runs: [
+      { ...chat.runs[0], modelSelection: { options: [{ id: "serviceTier", value: "priority" }] } },
+    ],
+  } as unknown as EnsembleChat;
+  const report = ensembleReport(fast, [], new Map(), [], rates);
+  expect(report.cost).toMatchObject({ complete: false, usd: null });
+  expect(report.metrics.cost_usd).toBeNull();
+});

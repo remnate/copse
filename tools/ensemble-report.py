@@ -83,7 +83,12 @@ def timing(person):
             raise ValueError("Проверьте интервалы ходов участника")
         periods.append((a, b))
     if periods:
-        return periods, True
+        complete = (person.get("intervalsComplete") is not False
+                    and not person.get("historyIncomplete")
+                    and ("end" not in person or bool(person["end"]))
+                    and person.get("status") != "В работе"
+                    and person.get("turns", len(periods)) == len(periods))
+        return periods, complete
     a, b = dt(person.get("start")), dt(person.get("end"))
     if a and b and a > b:
         raise ValueError("Конец участия раньше его начала")
@@ -286,13 +291,15 @@ class Book:
                 if not pairs:
                     self.text(194,self.y+8,MISSING,10.5,MUTED)
                 self.y += 22
-            self.para("Зелёные отрезки показывают записанные ходы. Серые показывают весь интервал от начала до конца участия, включая возможные паузы.", color=MUTED, size=9)
-            peak, seconds = observed(self.periods)
-            if peak:
-                covered = sum(exact for _, exact in self.periods)
-                note = (f"Максимум одновременно в работе — {peak}. Сумма длительностей ходов с ожиданиями — {elapsed(seconds)}."
-                        if covered == len(self.people) else "Данных недостаточно для оценки пикового числа работающих агентов.")
-                self.para(f"Ходы записаны у {covered} из {len(self.people)}. {note}",size=10, color=TEAL, bold=True)
+            self.para("Зелёным показаны завершённые ходы при полной записи. Серым отмечены неполные данные или периоды участия с возможными паузами.", color=MUTED, size=9)
+            covered = sum(exact for _, exact in self.periods)
+            if covered == len(self.people) and not self.d.get("historyIncomplete") and self.b:
+                peak, seconds = observed(self.periods)
+                note = (f"Максимум одновременно в работе — {peak}. "
+                        f"Сумма длительностей ходов с ожиданиями — {elapsed(seconds)}.")
+            else:
+                note = "Есть незавершённые ходы или пробелы в записи. Итоговый пик и сумма длительностей неизвестны."
+            self.para(f"Полные интервалы у {covered} из {len(self.people)}. {note}",size=10, color=TEAL, bold=True)
         if self.people:
             self.section("Участники")
             for i, p in enumerate(self.people):

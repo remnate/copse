@@ -156,3 +156,39 @@ describe("teamCost", () => {
     expect(teamCost([])).toMatchObject({ usd: null, complete: false });
   });
 });
+
+it("does not blend the same model from two providers", () => {
+  const prices = modelRates([
+    { ...bucket("opus", 100_000, 2), provider: "codex" },
+    { ...bucket("opus", 100_000, 6), provider: "claude" },
+  ]);
+  expect(turnsCost([turn], prices).complete).toBe(false);
+  const turns = [{ ...turn, providerThreadId: "c" as never }];
+  expect(
+    turnsCost(turns, prices, [{ id: "c" as never, driver: "codex" as never }]).usd,
+  ).toBeCloseTo(0.196);
+  expect(
+    turnsCost(turns, prices, [{ id: "c" as never, driver: "claudeAgent" as never }]).usd,
+  ).toBeCloseTo(0.276);
+});
+
+it("withholds an ambiguous speed or conflicting price", () => {
+  const regular = bucket("opus", 100_000, 2);
+  for (const other of [
+    { ...regular, speedPremiumUsd: 1 },
+    { ...regular, fastCostUsd: 3 },
+    { ...regular, ultrafastCostUsd: 4 },
+    bucket("opus", 100_000, 4),
+  ]) {
+    expect(turnsCost([turn], modelRates([regular, other]))).toMatchObject({
+      complete: false,
+      usd: null,
+    });
+  }
+});
+
+it("never calls a known subtotal complete when another chat has no usage records", () => {
+  expect(teamCost([turnsCost([turn], rates), turnsCost([], rates)])).toMatchObject({
+    complete: false,
+  });
+});

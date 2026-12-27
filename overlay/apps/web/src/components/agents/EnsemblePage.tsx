@@ -79,7 +79,7 @@ import {
 import { EnsembleQuestion } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
-import { teamCost, turnsCost, type CostEstimate, type ModelRates } from "./spend.logic";
+import { chatCost, teamCost, type CostEstimate, type ModelRates } from "./spend.logic";
 import { ensembleReport } from "./ensembleReport";
 import { ensembleStopPlan, remoteStopPending } from "./ensembleStop";
 import { useModelRates } from "./useModelRates";
@@ -328,7 +328,7 @@ function MemberCard({
           ) : null}
           {files > 0 ? <span aria-hidden>·</span> : null}
           <AgentElapsed compact agent={memberTiming(member)} />
-          <Cost estimate={turnsCost(chat?.providerTurns, rates)} dot />
+          <Cost estimate={chatCost(chat, rates)} dot />
         </span>
       }
     />
@@ -656,10 +656,10 @@ function Ensemble({
   const lastReport = board.find(({ from, to }) => from === "lead" && to === "you")?.text;
   const timing = ensembleTiming(lead, working);
   const rates = useModelRates(environmentId);
-  const leadCost = turnsCost(lead.providerTurns, rates);
+  const leadCost = chatCost(lead, rates);
   const totalCost = teamCost([
     leadCost,
-    ...members.map((member) => turnsCost(chats.get(member.key)?.providerTurns, rates)),
+    ...members.map((member) => chatCost(chats.get(member.key), rates)),
   ]);
   const saveReport = () => {
     const report = ensembleReport(lead, members, chats, board, rates);
