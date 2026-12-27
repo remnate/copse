@@ -2885,3 +2885,18 @@ index 11e979607a..e850ab0ea8 100644
  function runProviderSession(
    projection: Pick<ThreadStructure, "providerThreads" | "providerSessions">,
    run: ThreadStructure["runs"][number],
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -1,3 +1,11 @@
+ {
++  "d08276ddff545753": "Нет оценки",
++  "2f66f40c1181a299": "Частично",
++  "e4ffe3d22d180e9c": "Оценка по тарифам API. Расход по подписке может отличаться.",
++  "887fa382da575260": "Учтено ходов",
++  "4a631605a0d96873": "Чатов без данных",
++  "22ed8adc0d9dd6c8": "Выгрузить загруженные события без имён, путей и текстов сообщений",
++  "e529e77699016850": "Скачать JSON",
++  "9bfc62a7102ee8c1": "Показать предыдущие события",
+   "aba00bc39c08e837": ["Уже добавлено в: ", ["environments"]],
+   "6b938dd7b55e7e27": ["Недоступно в: ", ["environments"]],

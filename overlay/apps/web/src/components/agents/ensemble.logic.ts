@@ -57,7 +57,6 @@ export interface EnsembleMessage {
 
 const MAX_PLANNED_PARTS = 6;
 const MAX_EXCERPT_LENGTH = 280;
-const MAX_BOARD_MESSAGES = 60;
 
 const ENSEMBLE_COMMAND = /^\s*[/$]ensemble\b[ \t]*/iu;
 const ROLE_FILE = /\bensemble\/(?:worker|checker)\.md\b/iu;
@@ -458,7 +457,5 @@ export function ensembleBoard(input: {
     ...leadReports(lead),
     ...questionMessages(lead, "lead", "you"),
     ...members.flatMap(memberMessages),
-  ]
-    .toSorted((a, b) => b.at - a.at)
-    .slice(0, MAX_BOARD_MESSAGES);
+  ].toSorted((a, b) => b.at - a.at);
 }

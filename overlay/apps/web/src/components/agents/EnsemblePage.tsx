@@ -26,6 +26,7 @@ import { plural, part, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   CodeXmlIcon,
+  DownloadIcon,
   MessageSquareTextIcon,
   NetworkIcon,
   ScanSearchIcon,
@@ -78,7 +79,8 @@ import {
 import { EnsembleQuestion } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
-import { turnsCostUsd, type ModelRates } from "./spend.logic";
+import { teamCost, turnsCost, type CostEstimate, type ModelRates } from "./spend.logic";
+import { ensembleReport } from "./ensembleReport";
 import { useModelRates } from "./useModelRates";
 
 const TEAM_COLUMNS = 3;
@@ -204,20 +206,42 @@ function Wires({ columns, join = false }: { readonly columns: number; readonly j
   );
 }
 
-/** A cost at API prices; nothing while it is not known. */
-function Cost({ usd, dot = false }: { readonly usd: number | null; readonly dot?: boolean }) {
+function Cost({
+  estimate,
+  dot = false,
+}: {
+  readonly estimate: CostEstimate;
+  readonly dot?: boolean;
+}) {
   const gt = useGT();
   const locale = useFormattingLocale();
-  if (usd === null) return null;
+  const { usd, complete, pricedTurns, unpricedTurns, missingChats } = estimate;
+  if (usd === null && dot && !unpricedTurns && !missingChats) return null;
   return (
     <>
       {dot ? <span aria-hidden>·</span> : null}
       <Tooltip>
         <TooltipTrigger render={<span tabIndex={0} className="cursor-default" />}>
-          ≈ {formatUsd(usd, locale)}
+          {usd === null ? (
+            gt`No estimate`
+          ) : complete ? (
+            <>≈ {formatUsd(usd, locale)}</>
+          ) : (
+            <span className="text-warning-foreground">
+              {gt`Partial cost`} · {formatUsd(usd, locale)}
+            </span>
+          )}
         </TooltipTrigger>
         <TooltipPopup className="max-w-60">
-          {gt`At API prices. On a subscription you don't pay this: it shows how much of your limits it takes.`}
+          <div>{gt`Estimated at API prices. Subscription charges may differ.`}</div>
+          <div>
+            {gt`Priced turns`} {pricedTurns} / {pricedTurns + unpricedTurns}
+          </div>
+          {missingChats > 0 ? (
+            <div>
+              {gt`Missing chats`} {missingChats}
+            </div>
+          ) : null}
         </TooltipPopup>
       </Tooltip>
     </>
@@ -295,7 +319,7 @@ function MemberCard({
           ) : null}
           {files > 0 ? <span aria-hidden>·</span> : null}
           <AgentElapsed compact agent={memberTiming(member)} />
-          <Cost usd={chat === undefined ? null : turnsCostUsd(chat.providerTurns, rates)} dot />
+          <Cost estimate={turnsCost(chat?.providerTurns, rates)} dot />
         </span>
       }
     />
@@ -580,6 +604,7 @@ function Ensemble({
   const interrupt = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const [answering, setAnswering] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(60);
 
   const workers = members.filter((member) => !member.checker);
   const checkers = members.filter((member) => member.checker);
@@ -607,10 +632,23 @@ function Ensemble({
   const lastReport = board.find(({ from, to }) => from === "lead" && to === "you")?.text;
   const timing = ensembleTiming(lead, working);
   const rates = useModelRates(environmentId);
-  const leadCost = turnsCostUsd(lead.providerTurns, rates);
-  const costs = [leadCost, ...[...chats.values()].map((c) => turnsCostUsd(c.providerTurns, rates))];
-  const known = costs.filter((usd) => usd !== null);
-  const totalCost = known.length === 0 ? null : known.reduce((sum, usd) => sum + usd, 0);
+  const leadCost = turnsCost(lead.providerTurns, rates);
+  const totalCost = teamCost([
+    leadCost,
+    ...members.map((member) => turnsCost(chats.get(member.key)?.providerTurns, rates)),
+  ]);
+  const saveReport = () => {
+    const report = ensembleReport(lead, members, chats, board, rates);
+    const blob = new Blob([JSON.stringify(report, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "copse-" + new Date().toISOString().replaceAll(":", "-") + ".json";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
   const showsChecker = checkers.length > 0 || isEnsembleChat(lead);
   const teamSize = workers.length + planned.length;
   const columns = Math.min(Math.max(teamSize, 1), TEAM_COLUMNS);
@@ -699,7 +737,7 @@ function Ensemble({
       <EnsembleHeader title={shell.title}>
         <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
           {timing === null ? null : <AgentElapsed compact agent={timing} />}
-          <Cost usd={totalCost} />
+          <Cost estimate={totalCost} />
           {runningCount > 0 ? (
             <span>
               <T>
@@ -732,7 +770,7 @@ function Ensemble({
                       ? lastReport
                       : (latestWords(lead) ?? (working ? null : lastReport))
                 }
-                meta={members.length === 0 ? null : <Cost usd={leadCost} />}
+                meta={members.length === 0 ? null : <Cost estimate={leadCost} />}
                 className="mx-auto w-full max-w-md"
               >
                 {planning && requests.length > 0 ? (
@@ -827,6 +865,18 @@ function Ensemble({
             <h2 className="m-0 mb-3 flex items-center gap-2 text-sm font-semibold">
               <MessageSquareTextIcon aria-hidden className="size-4 text-muted-foreground" />
               <T context="messages between agents">Board</T>
+              <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                {board.length}
+              </span>
+              <Button
+                size="sm"
+                className="ms-auto"
+                variant="outline"
+                onClick={saveReport}
+                title={gt`Export loaded events without message text, paths or names`}
+              >
+                <DownloadIcon aria-hidden /> <T>Export JSON</T>
+              </Button>
             </h2>
             {!planning && requests.length > 0 ? (
               <div className="mb-3 rounded-xl border border-warning/40 bg-warning-surface p-3">
@@ -862,7 +912,7 @@ function Ensemble({
               </p>
             ) : (
               <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                {board.map((message) => (
+                {board.slice(0, visibleCount).map((message) => (
                   <BoardMessage
                     key={message.key}
                     message={message}
@@ -872,6 +922,17 @@ function Ensemble({
                 ))}
               </ul>
             )}
+            {board.length > visibleCount ? (
+              <Button
+                size="sm"
+                className="mt-3 w-full"
+                variant="outline"
+                onClick={() => setVisibleCount((n) => n + 60)}
+              >
+                <T>Show earlier events</T>
+                <span className="tabular-nums">{board.length - visibleCount}</span>
+              </Button>
+            ) : null}
           </section>
         </div>
       </div>

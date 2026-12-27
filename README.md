@@ -81,7 +81,11 @@ cd copse
 
 In the desktop app choose **View → Use Custom Frontend…** (on Linux, tap Alt to show the menu) and paste the full path of the new `dist` folder. A custom frontend runs with the app's permissions, so read the code first. To go back, switch the frontend in the same menu.
 
-To turn off T3 Code's usage analytics, start the app with `T3CODE_TELEMETRY_ENABLED=false`. Copse adds no analytics of its own.
+To turn off T3 Code's usage analytics, start the app with `T3CODE_TELEMETRY_ENABLED=false`. Copse sends no usage data of its own. Report exports and optional host measurements stay local.
+
+## Run reports
+
+[Export a run report](docs/ensemble-reports.md), load earlier events and see how much of the team cost is known.
 
 ## What is in here
 
