@@ -2893,8 +2893,9 @@ index 11e979607a..e850ab0ea8 100644
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -1,3 +1,22 @@
+@@ -1,3 +1,23 @@
  {
++  "1a9748bf7efc174e": ["Запрошена модель ", ["requested"], ". По данным провайдера, работала ", ["actual"], "."],
 +  "75bb2b0c280ce872": "Не удалось загрузить чат",
 +  "31a015355ca74dc7": "Чат недоступен",
 +  "30caa4d6c6d72ca4": "Нет подключения к окружению, в котором находится этот чат.",

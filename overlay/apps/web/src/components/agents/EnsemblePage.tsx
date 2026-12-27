@@ -71,6 +71,7 @@ import {
   latestWords,
   memberTiming,
   memberTone,
+  modelWarningText,
   type EnsembleMember,
   type EnsembleMessage,
   type EnsembleParty,
@@ -269,6 +270,7 @@ function MemberCard({
   const gt = useGT();
   const shell = snapshot.shells.get(member.key);
   const chat = snapshot.chats.get(member.key);
+  const m = useMessages();
   const active = isMemberActive(member);
   const words = chat === undefined ? null : latestWords(chat);
   const needsYou = shell?.hasPendingApprovals === true;
@@ -319,9 +321,10 @@ function MemberCard({
                 working: gt({ context: "agent status" })`Working`,
                 again: gt({ context: "agent that got a second task on the same part" })`Improving`,
                 held: gt({ context: "agent status" })`Queued`,
-                done: member.roleUnknown
-                  ? gt({ context: "checker status" })`Unconfirmed`
-                  : (findings ?? coverage ?? gt({ context: "agent status" })`Done`),
+                done:
+                  member.roleUnknown || member.modelWarning || member.missingAnswer
+                    ? gt({ context: "checker status" })`Unconfirmed`
+                    : (findings ?? coverage ?? gt({ context: "agent status" })`Done`),
                 failed: gt({ context: "agent status" })`Failed`,
                 stopped: gt({ context: "agent status" })`Stopped`,
               }[member.state];
@@ -355,6 +358,11 @@ function MemberCard({
         </span>
       }
     >
+      {member.modelWarning ? (
+        <p dir="auto" className="mt-1.5 mb-0 text-sm wrap-break-word text-warning-foreground">
+          {modelWarningText(member.modelWarning, m)}
+        </p>
+      ) : null}
       {held && canOperate ? (
         <Button
           size="sm"
@@ -791,7 +799,7 @@ function Ensemble({
       .filter((member) => shells.get(member.key)?.hasPendingApprovals === true)
       .map((member) => ({ key: member.key, member })),
   ];
-  const board = ensembleBoard({ leadThreadId: leadRef.threadId, lead, members, chats });
+  const board = ensembleBoard({ resolve: m, leadThreadId: leadRef.threadId, lead, members, chats });
   const lastReport = board.find(
     ({ from, to, at }) => at >= plan.start && from === "lead" && to === "you",
   )?.text;
