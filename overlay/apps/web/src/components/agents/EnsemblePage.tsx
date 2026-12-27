@@ -43,7 +43,7 @@ import { useQuietThreadShell, useThreadStatus, useThreadError } from "~/state/en
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { threadEnvironment, environmentThreadDetails } from "~/state/threads";
+import { startComposerTurn, threadEnvironment, environmentThreadDetails } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -77,7 +77,14 @@ import {
   type EnsembleParty,
 } from "./ensemble.logic";
 import {
+  beginEnsembleStop,
+  beginLeadSend,
+  clearEnsembleStop,
   editLeadMessage,
+  finishEnsembleStop,
+  finishLeadSend,
+  leadSendAccepted,
+  stopProjected,
   leadActivity,
   leadSendBlocked,
   loadIssue,
@@ -497,40 +504,48 @@ function LeadComposer({
   readonly disabled: boolean;
 }) {
   const gt = useGT();
-  const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
-  const text = useEnsembleDrafts((drafts) => drafts.get(threadKey(leadRef))?.message ?? "");
-  const [sending, setSending] = useState(false);
-  const trimmed = text.trim();
+  const startTurn = useOrchestrationCommand(startComposerTurn, { reportFailure: false });
+  const draft = useEnsembleDrafts((drafts) => drafts.get(threadKey(leadRef)));
+  const text = draft?.message ?? "";
+  const sending = draft?.sending;
+  const retryId = draft?.retryId;
+  const stateAtom = environmentThreadDetails.stateAtom(leadRef);
+  const live = useAtomValue(stateAtom, (state) => state.status === "live");
+  const accepted = useAtomValue(
+    stateAtom,
+    (state) => retryId !== undefined && leadSendAccepted(leadRef, state, retryId),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile a lost dispatch reply with the live projection, including on reopen.
+  useEffect(() => {
+    if (accepted && retryId) finishLeadSend(leadRef, retryId, true);
+  }, [leadRef, retryId, accepted]);
 
-  const deliver = async (): Promise<boolean> => {
-    // Re-read the queue: an incoming stop can arrive before the next render.
-    const latest = appAtomRegistry.get(
-      environmentThreadDetails.quietThreadAtom(leadRef),
-    )?.projection;
-    if (!latest || leadSendBlocked(latest.runs, disabled)) return false;
-    const result = await startTurn({
-      environmentId: leadRef.environmentId,
-      input: {
-        threadId: leadRef.threadId,
-        message: { messageId: newMessageId(), role: "user", text: trimmed, attachments: [] },
-        runtimeMode: shell.runtimeMode,
-        interactionMode: shell.interactionMode,
-        createdAt: new Date().toISOString(),
-      },
-    });
-    if (result._tag !== "Failure") return true;
-    if (!isAtomCommandInterrupted(result)) {
-      toastManager.add({ type: "error", title: gt`Could not send the message` });
-    }
-    return false;
-  };
   const send = async () => {
-    if (trimmed.length === 0 || sending || disabled) return;
-    setSending(true);
+    if (disabled || sending) return;
+    const attempt = beginLeadSend(leadRef, text, appAtomRegistry.get(stateAtom), newMessageId);
+    if (!attempt) return;
+    const { messageId, commandId } = attempt;
+    let delivered = false;
     try {
-      if (await deliver()) editLeadMessage(leadRef, "", text);
+      const result = await startTurn({
+        environmentId: leadRef.environmentId,
+        input: {
+          threadId: leadRef.threadId,
+          commandId,
+          message: { messageId, role: "user", text: text.trim(), attachments: [] },
+          runtimeMode: shell.runtimeMode,
+          interactionMode: shell.interactionMode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+      delivered =
+        result._tag === "Success" ||
+        leadSendAccepted(leadRef, appAtomRegistry.get(stateAtom), messageId);
+      if (!delivered && !isAtomCommandInterrupted(result)) {
+        toastManager.add({ type: "error", title: gt`Could not send the message` });
+      }
     } finally {
-      setSending(false);
+      finishLeadSend(leadRef, messageId, delivered);
     }
   };
 
@@ -551,7 +566,7 @@ function LeadComposer({
         type="submit"
         size="icon-sm-pill"
         aria-label={gt`Send message`}
-        disabled={disabled || sending || trimmed.length === 0}
+        disabled={disabled || !live || !!sending || !text.trim()}
       >
         {sending ? <Spinner size="sm" /> : <ArrowUpIcon />}
       </Button>
@@ -756,7 +771,8 @@ function Ensemble({
   });
   const interrupt = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const [answering, setAnswering] = useState(false);
-  const [stopPhase, setStopPhase] = useState<"pending" | "unconfirmed" | null>(null);
+  const stop = useEnsembleDrafts((drafts) => drafts.get(threadKey(leadRef))?.stop);
+  const stopPhase = stop?.phase ?? null;
   const supportsThreadStop =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
       .threadStop === true;
@@ -776,15 +792,15 @@ function Ensemble({
   );
   const stopPlan = ensembleStopPlan(leadRef.threadId, leadActive, members, supportsThreadStop);
   const working = stopPlan.targets.length > 0 || stopPlan.unsupported;
-  // Dispatch acknowledges the request. Keep waiting until the projection shows no outstanding work.
-  if (!working && stopPhase !== null) setStopPhase(null);
   const stopping = stopPhase === "pending";
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The stop acknowledgement timer must be cancelled on unmount or completion.
+  const projected = useAtomValue(
+    environmentThreadDetails.stateAtom(leadRef),
+    (state) => stop !== undefined && stopProjected(leadRef, state, stop),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The shell and queue can catch up to Stop independently, including after remount.
   useEffect(() => {
-    if (!stopping) return;
-    const timer = window.setTimeout(() => setStopPhase("unconfirmed"), 10_000);
-    return () => window.clearTimeout(timer);
-  }, [stopping]);
+    if (stop && !working && projected) clearEnsembleStop(leadRef, stop);
+  }, [leadRef, stop, working, projected]);
   const heldQueue = leadSendBlocked(lead.runs, false);
   const finished =
     !working &&
@@ -854,14 +870,25 @@ function Ensemble({
     }
   };
   const stopAll = async () => {
-    setStopPhase("pending");
+    const token = beginEnsembleStop(
+      leadRef,
+      appAtomRegistry.get(environmentThreadDetails.stateAtom(leadRef)).sequence,
+    );
+    if (!token) return;
     let incomplete = stopPlan.unsupported;
-    for (const input of stopPlan.targets) {
+    let sequence = 0;
+    // A retry can outlive the shell's working status while the queue has yet to catch up.
+    const targets: typeof stopPlan.targets = stopPlan.targets.length
+      ? stopPlan.targets
+      : [{ threadId: leadRef.threadId }];
+    for (const input of targets) {
       const result = await interrupt({ environmentId, input });
       if (result._tag === "Failure") incomplete = true;
+      else if (input.threadId === leadRef.threadId && input.subagentId === undefined)
+        sequence = result.value.sequence;
     }
+    finishEnsembleStop(leadRef, token, sequence, incomplete);
     if (incomplete) {
-      setStopPhase("unconfirmed");
       toastManager.add({ type: "error", title: gt`Could not stop every agent` });
     }
   };
@@ -928,7 +955,7 @@ function Ensemble({
             </span>
           ) : null}
         </span>
-        {working && canOperate ? (
+        {(working || stop) && canOperate ? (
           <Button size="sm" variant="outline" disabled={stopping} onClick={() => void stopAll()}>
             {stopping ? <Spinner size="sm" /> : <SquareIcon />}
             {stopping ? gt`Stopping…` : <T>Stop all</T>}
@@ -1142,7 +1169,7 @@ function Ensemble({
       <HeldLeadQueue
         leadRef={leadRef}
         snapshot={snapshot}
-        disabled={!canOperate || answering || stopPhase !== null}
+        disabled={!canOperate || answering || stopping}
       />
       <LeadComposer
         leadRef={leadRef}
