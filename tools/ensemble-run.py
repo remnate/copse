@@ -29,7 +29,7 @@ def refuse(error):
     raise error
 
 
-def masks(project, hidden):
+def masks(project, hidden, omitted):
     # Mask existing private files and host sockets, including those in subprojects.
     for root, dirs, files in os.walk(project, onerror=refuse):
         for name in dirs[:] + files:
@@ -50,7 +50,9 @@ def masks(project, hidden):
                     stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 continue
             target = "/work/" + str(path.relative_to(project))
-            if stat.S_ISDIR(mode):
+            if hide and not stat.S_ISDIR(mode):
+                omitted.append(target)
+            elif stat.S_ISDIR(mode):
                 dirs.remove(name)
                 yield from ("--tmpfs", target)
             else:
@@ -64,13 +66,26 @@ def run(project, command, hidden=()):
     if not command:
         raise ValueError("supply a command after --")
     # The PID namespace's init reaps descendants. No process lookup or host-wide signals.
+    omitted = []
+    mounts = list(masks(project, set(hidden), omitted))
+    if omitted:
+        # Run only after bwrap has mounted the disposable overlay. A null-device
+        # mount would still make a stale file look present and executable.
+        command = [
+            "/usr/bin/python3", "-I", "-S", "-c",
+            "import os,sys\n"
+            "n = 2 + int(sys.argv[1])\n"
+            "for path in sys.argv[2:n]: os.unlink(path)\n"
+            "os.execvp(sys.argv[n], sys.argv[n:])",
+            str(len(omitted)), *omitted, *command,
+        ]
     args = [
         bwrap, "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL",
         "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev",
         "--tmpfs", "/tmp", "--dir", "/tmp/home", "--ro-bind", "/usr", "/usr",
         "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
         "--ro-bind-try", "/lib64", "/lib64", "--overlay-src", str(project),
-        "--tmp-overlay", "/work", *masks(project, set(hidden)), "--chdir", "/work", "--", *command,
+        "--tmp-overlay", "/work", *mounts, "--chdir", "/work", "--", *command,
     ]
     env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp/home", "LANG": "C.UTF-8", "CI": "true"}
     return subprocess.run(args, stdin=subprocess.DEVNULL, env=env).returncode

@@ -88,7 +88,9 @@ def check_outputs():
     # Ignored output directories must not provide old test suites. Keep dependencies visible.
     for raw in git("ls-files", "--ignored", "--others", "--directory", "--exclude-standard", "-z").split(b"\0"):
         path = Path(os.fsdecode(raw))
-        if path.name in (".build", "dist") and "node_modules" not in path.parts:
+        # Mixed directories can contain tracked files. Git lists the ignored children
+        # individually there, so match output components at every depth.
+        if "node_modules" not in path.parts and any(part in (".build", "dist") for part in path.parts):
             hidden.add(path)
     if version_file.is_file() and overlay.is_dir() and patch.is_file():
         version = version_file.read_text().strip()
@@ -157,22 +159,50 @@ def batch_key(plan, filename):
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
+def tree_changes(base, tip):
+    # Each raw record contains the old and new modes and full object IDs. Disable
+    # rename detection so each record has exactly one NUL-delimited path.
+    records = git("diff-tree", "-r", "--no-commit-id", "--no-renames", "--raw",
+                  "--no-abbrev", "--ignore-submodules=none", "-z", base, tip, "--")
+    fields = records.split(b"\0")[:-1]
+    return dict(zip(map(os.fsdecode, fields[1::2]), fields[::2], strict=True))
+
+
+def apply_batch(base, initial, patch, expected):
+    flags = ["-p1", "--whitespace=nowarn"]
+    with tempfile.TemporaryDirectory() as directory:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory, "index")))
+        git("read-tree", initial, env=env)
+        git("apply", "--cached", *flags, data=patch, env=env)
+        candidate = git("write-tree", env=env).decode().strip()
+        require(tree_changes(base, candidate) == expected,
+                "candidate paths or contents differ from worker commits")
+    require(git("write-tree").decode().strip() == initial and
+            git("rev-parse", "HEAD").decode().strip() == base,
+            "index or base changed during validation")
+    git("apply", "--index", *flags, data=patch)
+    require(git("write-tree").decode().strip() == candidate, "staged tree differs from candidate")
+    return candidate
+
+
 def check_batch(plan, receipt=None, filename=None):
     base = plan.get("base")
     require(base == git("rev-parse", "HEAD").decode().strip(), "base changed; reconcile the batch")
     previous = {}
     if receipt is not None:
         key = batch_key(plan, filename)
-        if git("status", "--porcelain", "--untracked-files=all"):
-            saved = json.loads(receipt.read() or b"{}")
-            require(saved.get("plan") == key and saved.get("tree") == git("write-tree").strip().decode(),
+        saved = json.loads(receipt.read() or b"{}")
+        initial = git("write-tree").decode().strip()
+        # A full revert produces a clean index but must retain the writer's latest tip.
+        if saved.get("plan") == key or git("status", "--porcelain", "--untracked-files=all"):
+            require(saved.get("plan") == key and saved.get("tree") == initial,
                     "index differs from this plan's last staged batch")
             require(not git("diff", "--name-only", "-z") and
                     not git("ls-files", "--others", "--exclude-standard", "-z"),
                     "preserve unstaged or untracked changes")
             previous = saved["tips"]
 
-    patches, tips = [], {}
+    patches, tips, expected = [], {}, {}
     for part in plan["parts"]:
         if part["role"] == "read-only":
             continue
@@ -187,17 +217,16 @@ def check_batch(plan, receipt=None, filename=None):
         git("merge-base", "--is-ancestor", start, tip)
         for subject in git("log", "--format=%s", base + ".." + tip).decode().splitlines():
             check_title(subject, plan["private"])
-        diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"]
-        changed = git(*diff, "--name-only", "-z", base, tip, "--").decode().split("\0")
-        require(set(changed) - {""} <= set(part.get("files", [])), "change outside assigned files")
+        changed = tree_changes(base, tip)
+        require(changed.keys() <= set(part.get("files", [])), "change outside assigned files")
+        expected.update(changed)
         if receipt is not None and tip != start:
-            patches.append(git(*diff, "--binary", start, tip, "--"))
+            patches.append(git("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
+                               "--src-prefix=a/", "--dst-prefix=b/", "--binary", start, tip, "--"))
     if receipt is not None:
         patch = b"".join(patches)
         require(patch, "no new changes to integrate")
-        git("apply", "--index", "--check", data=patch)
-        git("apply", "--index", data=patch)
-        tree = git("write-tree").strip().decode()
+        tree = apply_batch(base, initial, patch, expected)
         receipt.seek(0)
         receipt.write(json.dumps(dict(plan=key, tree=tree, tips=tips)).encode())
         receipt.truncate()
@@ -222,7 +251,7 @@ def main():
         hidden = check_outputs()
         flags = ["--hide-output=" + path for path in hidden]
         subprocess.run([sys.executable, "-I", Path(__file__).with_name("ensemble-run.py"), "run",
-                        *flags, "--", *args.command], check=True)
+                        *flags, "--", *args.command], check=True, stderr=subprocess.STDOUT)
         require(args.digest == snapshot(), "snapshot changed during the check")
         require(hidden == check_outputs(), "build outputs changed during the check")
         print("Verified snapshot", args.digest)
