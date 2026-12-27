@@ -26,13 +26,15 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def snapshot():
+def snapshot(exclude=frozenset()):
     # Hash the index separately so that staged changes under an unchanged file count too.
     digest = hashlib.sha256()
     for part in (git("rev-parse", "HEAD"), git("ls-files", "-sz")):
         digest.update(hashlib.sha256(part).digest())
     files = git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
     for name in sorted(set(files.split(b"\0")) - {b""}):
+        if name in exclude:
+            continue
         digest.update(name + b"\0")
         try:
             info = os.lstat(name)
@@ -525,6 +527,22 @@ def check_batch(plan, receipt=None, filename=None):
         apply_batch(base, initial, patch, expected, receipt, record)
 
 
+def shared_boundary(plan, filename):
+    # A shared worker cannot deliver a commit. Bind its scope, the entire index
+    # and every other visible worktree input without storing the user's files.
+    check_batch(plan)
+    paths = set()
+    for part in plan["parts"]:
+        if part["role"] == "read-only":
+            continue
+        require(part.get("commit") is None, "keep all writers in the same shared checkout")
+        require(part.get("files"), "list each shared writer's files")
+        paths.update(map(os.fsencode, part["files"]))
+    require(paths, "no shared writers")
+    bound = batch_key(plan, filename) + snapshot(exclude=paths)
+    return hashlib.sha256(bound.encode()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -532,7 +550,10 @@ def main():
     verify = commands.add_parser("verify")
     verify.add_argument("digest")
     verify.add_argument("command", nargs=argparse.REMAINDER)
-    for action in ("plan", "integrate", "title"):
+    shared = commands.add_parser("shared-check")
+    shared.add_argument("plan")
+    shared.add_argument("baseline")
+    for action in ("plan", "integrate", "title", "shared-start"):
         commands.add_parser(action).add_argument("plan")
     args = parser.parse_args()
     require(not git("rev-parse", "--show-prefix").strip(), "run from the Git project root")
@@ -548,6 +569,14 @@ def main():
         require(args.digest == snapshot(), "snapshot changed during the check")
         require(hidden == check_outputs(), "build outputs changed during the check")
         print("Verified snapshot", args.digest)
+    elif args.action == "shared-start":
+        print(shared_boundary(read_plan(args.plan), args.plan))
+    elif args.action == "shared-check":
+        candidate = snapshot()
+        require(shared_boundary(read_plan(args.plan), args.plan) == args.baseline,
+                "shared plan, index or files outside the assignments changed; reconcile before checking")
+        # verify rechecks this exact digest before and after running the acceptance test.
+        print(candidate)
     elif args.action == "title":
         check_title(sys.stdin.read(), read_plan(args.plan)["private"])
     elif args.action == "plan":

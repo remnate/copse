@@ -28,6 +28,19 @@ For a correction, the writer commits on top of the existing worker tip. Update o
 
 The helper serializes integrations with `copse-integration.flock` in the Git directory. It writes and syncs a complete `copse-integration.pending` receipt before moving any project files. After replacing the index it promotes the receipt to `copse-integration.lock`. If the final rename fails, retrying compares the staged tree to the previous and intended trees and recovers the matching receipt. An unrelated index stops recovery so you can reconcile it without losing the saved history.
 
+## Existing edits in a shared checkout
+
+If a writer needs local edits or the lead's checkout is dirty, keep every writer in the same shared checkout. Use the same plan with exact project-relative files for each writer. Leave commit IDs out. Before dispatch and after the writers finish, run the corresponding commands below.
+
+```sh
+python3 -I "$guard" plan "$plan"
+baseline=$(python3 -I "$guard" shared-start "$plan")
+# Let the writers finish, then review the combined changes.
+candidate=$(python3 -I "$guard" shared-check "$plan" "$baseline")
+```
+
+Keep the baseline outside the checkout for later corrections. Stop on any command failure. The check binds the plan, HEAD, the full Git index and the tracked and non-ignored files outside the assigned paths. It leaves the index and working files alone. It cannot distinguish writers within an assigned file, so compare the result with the original edits before approving it. An unexpected change requires reconciliation. Use the printed candidate digest for verification. Keep the shared checkout uncommitted through checks. Do not combine shared writers with worktree commits in one batch.
+
 ## Check a frozen version
 
 Run `python3 -I "$guard" snapshot`. This hashes HEAD, the index, tracked contents and non-ignored new files. Ignored inputs and external services are outside the digest. Unsupported special entries and submodules can prevent verification.
