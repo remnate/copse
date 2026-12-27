@@ -880,6 +880,56 @@ describe("checker evidence", () => {
     expect(verdict("new-turn", "new-turn")).toBe("done");
   });
 
+  it("does not pair a previous attempt's full task summary with a new guard", () => {
+    const active = { ...oldRun, activeAttemptId: "second" as Run["activeAttemptId"] };
+    const providerTurns = [
+      { id: "old", runAttemptId: "first", status: "interrupted" },
+      { id: "new", runAttemptId: "second", status: "completed" },
+    ] as unknown as EnsembleChat["providerTurns"];
+    const verdict = (fresh: string | null) => {
+      const answers = [
+        { ...oldAnswer, text: receipt },
+        ...(fresh ? [{ ...oldAnswer, id: "new-msg" as Message["id"], text: fresh }] : []),
+      ];
+      const child = chat({
+        runs: [active],
+        providerTurns,
+        messages: answers,
+        turnItems: [
+          {
+            type: "assistant_message",
+            runId: active.id,
+            providerTurnId: "old",
+            messageId: oldAnswer.id,
+            ordinal: 1,
+            status: "interrupted",
+          },
+          { ...cmd, providerTurnId: "new", ordinal: 2 },
+          ...(fresh
+            ? [
+                {
+                  type: "assistant_message",
+                  runId: active.id,
+                  providerTurnId: "new",
+                  messageId: "new-msg",
+                  ordinal: 3,
+                  status: "completed",
+                },
+              ]
+            : []),
+        ] as unknown as EnsembleChat["turnItems"],
+      });
+      const [m] = ensembleMembers(
+        { subagents: [review(receipt, { prompt: assignment })] },
+        new Map([[dataAgent, child]]),
+      );
+      return memberTone(m!);
+    };
+    expect(verdict(null)).toBe("unverified");
+    expect(verdict(finding)).toBe("failed");
+    expect(verdict(receipt)).toBe("done");
+  });
+
   it("uses the actual final execution when a queued recheck runs out of submission order", () => {
     const latest = { ...recheck(receipt), startedAt: at(4) };
     const moved = { ...run("moved", "q2", 7, 9), delegatedTaskId: latest.id, ordinal: 2 };
@@ -945,7 +995,7 @@ describe("checker evidence", () => {
         ...leadChat,
         subagents: [
           ...leadChat.subagents,
-          task({ childThreadId: screenAgent, status, completedAt: at(0) }),
+          task({ childThreadId: screenAgent, status, completedAt: at(0), result: "Implemented." }),
         ],
       };
       expect(ensembleTeam(current, ensembleMembers(current, chats)).verified).toBe(
@@ -1098,6 +1148,7 @@ describe("checker evidence", () => {
     const api = task({
       childThreadId: ThreadId.make("api"),
       title: "API",
+      result: "Implemented.",
       status: "completed",
       startedAt: at(-3),
       completedAt: at(-2),
@@ -1119,6 +1170,122 @@ describe("checker evidence", () => {
       );
       return ensembleTeam(source, ensembleMembers(source, chats));
     };
+    it.each([
+      null,
+      "",
+      "  ",
+      "Child task ended with status completed.",
+      "Child task completed without an assistant result.",
+      "Child task completed without an assistant result.\n\nThe provider stopped.",
+    ])("requires a real worker result instead of %j", (result) => {
+      const team = verdict([{ ...api, result }, ui]);
+      expect(team.verified).toBe(false);
+      expect(memberTone(team.workers[0]!)).toBe("unverified");
+      expect(team.workers[0]?.report).toBeNull();
+    });
+    it("rejects a mismatched worker, while accepting T3 thinking suffixes and model aliases", () => {
+      const requested = { ...api, model: "claude-opus-5-6" };
+      expect(verdict([{ ...requested, executedModel: "claude-sonnet-5-6" }, ui]).verified).toBe(
+        false,
+      );
+      expect(verdict([{ ...requested, executedModel: "claude-opus-5-6-xhigh" }, ui]).verified).toBe(
+        true,
+      );
+      expect(verdict([{ ...api, model: "gpt-5.4", executedModel: "5.4" }, ui]).verified).toBe(true);
+      expect(
+        verdict([{ ...api, model: "gpt-5.4", executedModel: "gpt-5.4-mini" }, ui]).verified,
+      ).toBe(false);
+    });
+    it("keeps a checker model warning on the card and board despite a clean child answer", () => {
+      const requested = "gpt-6.3-astra";
+      const actual = "gpt-6.2-sol";
+      const warning =
+        "Requested model " + requested + "; the provider reported running " + actual + ".";
+      for (const source of ["notice", "turn", "task"]) {
+        const reviewTask = {
+          ...checker,
+          model: requested,
+          result: source === "notice" ? warning + "\n\n" + receipt : receipt,
+          ...(source === "task" ? { executedModel: actual } : {}),
+        };
+        const leadChat = chat({ subagents: [api, ui, reviewTask] });
+        const attempt = {
+          ...oldRun,
+          activeAttemptId: "active" as NonNullable<Run["activeAttemptId"]>,
+        };
+        const child = chat({
+          runs: [attempt],
+          messages: [{ ...oldAnswer, text: receipt }],
+          providerTurns: [
+            {
+              id: "turn",
+              runAttemptId: "active",
+              ordinal: 1,
+              model: source === "turn" ? actual : requested,
+            },
+          ] as unknown as EnsembleChat["providerTurns"],
+          turnItems: [
+            { ...cmd, providerTurnId: "turn", ordinal: 1 },
+            {
+              type: "assistant_message",
+              providerTurnId: "turn",
+              runId: attempt.id,
+              messageId: oldAnswer.id,
+              ordinal: 2,
+            },
+          ] as unknown as EnsembleChat["turnItems"],
+        });
+        const chats = new Map<string, EnsembleChat>([
+          [dataAgent, child],
+          [api.childThreadId!, chat({})],
+          [ui.childThreadId!, chat({})],
+        ]);
+        const members = ensembleMembers(leadChat, chats);
+        const team = ensembleTeam(leadChat, members);
+        expect(team.verified).toBe(false);
+        expect(team.checkers[0]).toMatchObject({
+          modelWarning: { requested, actual },
+          verification: "unconfirmed",
+        });
+        expect(
+          ensembleBoard({ leadThreadId: lead, lead: leadChat, members, chats }).filter(
+            (event) => event.text.includes(requested) && event.text.includes(actual),
+          ),
+        ).toHaveLength(1);
+      }
+    });
+    it("keeps the previous mismatch on the board after a corrected follow-up", () => {
+      const old = { ...api, model: "claude-opus-5-6", executedModel: "claude-sonnet-5-6" };
+      const next = {
+        ...api,
+        id: "retry" as EnsembleTask["id"],
+        startedAt: at(0),
+        completedAt: at(1),
+      };
+      const source = chat({ subagents: [old, next] });
+      const members = ensembleMembers(source);
+      expect(members[0]?.modelWarning).toBeNull();
+      expect(
+        ensembleBoard({ leadThreadId: lead, lead: source, members, chats: new Map() }).filter(
+          (event) => event.text.includes("claude-sonnet-5-6"),
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("can expand an empty compacted worker summary from the linked run", () => {
+      const work = task({
+        childThreadId: dataAgent,
+        status: "completed",
+        completedAt: at(5),
+        result: "",
+        resultOmitted: true,
+      });
+      const real = chat({ runs: [oldRun], messages: [{ ...oldAnswer, text: "Work delivered." }] });
+      const [worker] = ensembleMembers(chat({ subagents: [work] }), new Map([[dataAgent, real]]));
+      expect(worker?.report).toBe("Work delivered.");
+      expect(memberTone(worker!)).toBe("done");
+    });
+
     it("accounts for each approved worker even when no worker matches", () => {
       expect(verdict([api, ui]).verified).toBe(true);
       expect(verdict([])).toMatchObject({
@@ -1301,7 +1468,31 @@ describe("checker evidence", () => {
     expect(ensembleMembers({ subagents: [check] }, chats)[0]?.verification).toBe("outdated");
   });
 
-  it("times shell edits in an overlapping lead run by the command when its checkpoint changed", () => {
+  it("invalidates an intermediate snapshot even if shell commands cancel each other out", () => {
+    const child = chat({
+      runs: [oldRun],
+      turnItems: [cmd] as unknown as EnsembleChat["turnItems"],
+    });
+    const change = { ...cmd, runId: "edit", input: "sed -i s/a/b/ file", completedAt: at(1) };
+    const restore = { ...change, input: "git restore file", completedAt: at(8) };
+    const verdict = (items: object[]) =>
+      ensembleMembers(
+        chat({
+          subagents: [review(receipt, { prompt: assignment })],
+          runs: [run("edit", "q", 0, 9)],
+          turnItems: items as EnsembleChat["turnItems"],
+          checkpoints: [
+            { runId: "edit", status: "ready", files: [] },
+          ] as unknown as EnsembleChat["checkpoints"],
+        }),
+        new Map([[dataAgent, child]]),
+      )[0]?.verification;
+    expect(verdict([change])).toBe("complete");
+    expect(verdict([restore, change])).toBe("outdated");
+    expect(verdict([{ ...restore, input: "./reset-local.sh" }])).toBe("outdated");
+  });
+
+  it("times shell edits in an overlapping lead run even without a net diff", () => {
     const check = review(receipt, { prompt: assignment });
     const child = chat({
       runs: [oldRun],
@@ -1334,7 +1525,7 @@ describe("checker evidence", () => {
       return ensembleMembers(source, new Map([[dataAgent, child]]))[0]?.verification;
     };
     expect(verdict(2, 1)).toBe("complete");
-    expect(verdict(7, 0)).toBe("complete");
+    expect(verdict(7, 0)).toBe("outdated");
     expect(verdict(7, 1)).toBe("outdated");
   });
 
