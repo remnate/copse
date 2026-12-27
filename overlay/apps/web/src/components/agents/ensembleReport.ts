@@ -5,7 +5,7 @@ import type {
   EnsembleMessage,
   EnsembleParty,
 } from "./ensemble.logic";
-import { teamCost, chatCost, hasUsageGap, type ModelRates } from "./spend.logic";
+import { teamCost, chatCost, hasHistoryGap, hasUsageGap, type ModelRates } from "./spend.logic";
 
 function tokens(chat: EnsembleChat | undefined) {
   if (chat && hasUsageGap(chat)) return null;
@@ -21,14 +21,6 @@ function tokens(chat: EnsembleChat | undefined) {
       (usage.otherUsage?.outputTokens ?? 0);
   }
   return total;
-}
-
-function incompleteHistory(chat: EnsembleChat | undefined) {
-  return (
-    !chat ||
-    ("historyIncomplete" in chat && chat.historyIncomplete === true) ||
-    chat.turnItems.some((item) => item.deferredWork !== undefined)
-  );
 }
 
 /** Export a projection of the entire loaded board. Never serialize messages, paths or agent IDs. */
@@ -55,7 +47,7 @@ export function ensembleReport(
     const name = member ? names.get(member.key)! : label("lead");
     const chat = member ? chats.get(member.key) : lead;
     const runs = chat?.runs ?? [];
-    const historyIncomplete = incompleteHistory(chat);
+    const historyIncomplete = !chat || hasHistoryGap(chat);
     const intervals = runs.flatMap(({ startedAt, completedAt }) =>
       startedAt && completedAt
         ? [[DateTime.formatIso(startedAt), DateTime.formatIso(completedAt)]]
@@ -84,20 +76,22 @@ export function ensembleReport(
             : state
               ? "Остановлено"
               : null,
-      start:
-        runs
-          .flatMap((run) => (run.startedAt ? [DateTime.formatIso(run.startedAt)] : []))
-          .sort()[0] ?? null,
-      end: running
+      start: historyIncomplete
         ? null
-        : (intervals
-            .map((span) => span[1]!)
-            .sort()
-            .at(-1) ?? null),
+        : (runs
+            .flatMap((run) => (run.startedAt ? [DateTime.formatIso(run.startedAt)] : []))
+            .sort()[0] ?? null),
+      end:
+        running || historyIncomplete
+          ? null
+          : (intervals
+              .map((span) => span[1]!)
+              .sort()
+              .at(-1) ?? null),
       intervals,
       intervalsComplete: !running && !historyIncomplete && runs.length === intervals.length,
       historyIncomplete,
-      turns: chat ? runs.length : null,
+      turns: historyIncomplete ? null : runs.length,
       tools: historyIncomplete
         ? null
         : (chat?.turnItems.filter((item) => item.type === "command_execution").length ?? null),
@@ -147,7 +141,9 @@ export function ensembleReport(
   return {
     status: "Снимок доски",
     historyIncomplete,
-    start: participants.flatMap((p) => (p.start ? [p.start] : [])).sort()[0] ?? null,
+    start: historyIncomplete
+      ? null
+      : (participants.flatMap((p) => (p.start ? [p.start] : [])).sort()[0] ?? null),
     end: participants.every((p) => p.end)
       ? participants
           .map((p) => p.end!)
@@ -169,7 +165,9 @@ export function ensembleReport(
     checks,
     notes: [
       ...(historyIncomplete
-        ? ["История неполная. Часть событий недоступна, поэтому точное число команд неизвестно."]
+        ? [
+            "История неполная. Показаны только доступные интервалы. Точное число ходов, команд и токенов, а также общая стоимость неизвестны.",
+          ]
         : []),
       "Учтены все доступные события доски, включая сообщения пользователя. Интервалы показывают завершённые ходы. Команды учитываются по записям command_execution.",
       `По тарифам API учтено ${cost.pricedTurns} ходов. Для ${cost.unpricedTurns} ходов нет полной цены. Недоступно чатов (${cost.missingChats}).`,

@@ -837,29 +837,87 @@ function questionMessages(
   });
 }
 
-/** What the lead said to the user: the end of each run they started, and of the last one. */
-function leadReports(
-  chat: Pick<EnsembleChat, "messages" | "runs" | "subagents" | "turnItems" | "providerTurns">,
+/** History pages restore messages and items without restoring their runs. Keep these
+ * answers on the board only: they cannot establish execution times or verify a check. */
+function boardReports(
+  chat: EnsembleChat & Partial<Pick<ThreadStructure, "attempts">>,
+  from: EnsembleParty,
 ) {
+  type Message = EnsembleChat["messages"][number];
   const byId = new Map(chat.messages.map((message) => [message.id, message]));
-  const tasks = ownTasks(chat);
-  return chat.runs.flatMap((run): EnsembleMessage[] => {
-    if (run.completedAt === null) return [];
-    const completedAt = DateTime.toEpochMillis(run.completedAt);
-    const trigger = byId.get(run.userMessageId);
+  const tasks = from === "lead" ? ownTasks(chat) : [];
+  const reports: EnsembleMessage[] = [];
+  const add = (last: Message, trigger: Message | undefined, at: number) => {
+    const user = trigger !== undefined && isUserMessage(trigger);
     const workWentOn = tasks.some(
       (task) =>
         task.startedAt !== null &&
-        DateTime.toEpochMillis(task.startedAt) <= completedAt &&
-        (task.completedAt === null || DateTime.toEpochMillis(task.completedAt) > completedAt),
+        DateTime.toEpochMillis(task.startedAt) <= at &&
+        (task.completedAt === null || DateTime.toEpochMillis(task.completedAt) > at),
     );
     // Between two results the lead only notes that it waits for the others.
-    if (workWentOn && (trigger === undefined || !isUserMessage(trigger))) return [];
-    const last = runReport(chat, run);
-    if (last === null) return [];
+    if (workWentOn && !user) return;
     const text = excerpt(last.text);
-    return text ? [{ key: last.id, at: completedAt, from: "lead", to: "you", text }] : [];
-  });
+    const to = from === "lead" || user ? "you" : "lead";
+    if (text) reports.push({ key: last.id, at, from, to, text });
+  };
+  const known = new Set(chat.runs.map((run) => run.id));
+  for (const run of chat.runs) {
+    if (run.completedAt === null) continue;
+    const last = runReport(chat, run);
+    if (last) add(last, byId.get(run.userMessageId), DateTime.toEpochMillis(run.completedAt));
+  }
+
+  // Never fall back for a known run, even when its active attempt has no answer.
+  const restored = new Map<Run["id"], EnsembleChat["turnItems"][number][]>();
+  for (const item of chat.turnItems) {
+    if (item.runId == null || known.has(item.runId)) continue;
+    const items = restored.get(item.runId);
+    if (items) items.push(item);
+    else restored.set(item.runId, [item]);
+  }
+  if (!restored.size) return reports;
+  const turns = new Map(chat.providerTurns.map((turn) => [turn.id, turn]));
+  const pending = new Set(
+    chat.runtimeRequests.filter((r) => r.status === "pending").map((r) => r.id),
+  );
+  const attempts = new Map<Run["id"], ThreadStructure["attempts"][number]>();
+  for (const attempt of chat.attempts ?? []) {
+    const previous = attempts.get(attempt.runId);
+    if (!previous || previous.attemptOrdinal < attempt.attemptOrdinal)
+      attempts.set(attempt.runId, attempt);
+  }
+  for (const [runId, items] of restored) {
+    // Pages are appended out of order. A later steer or unfinished reply invalidates
+    // an earlier answer even if that answer is the only one with a message body.
+    items.sort((a, b) => b.ordinal - a.ordinal);
+    const item = items.find((row) => row.type !== "checkpoint");
+    if (
+      item?.type !== "assistant_message" ||
+      item.status !== "completed" ||
+      item.streaming ||
+      item.delivery === "async" ||
+      (item.phase !== undefined && item.phase !== "final_answer") ||
+      items.some((row) => "requestId" in row && pending.has(row.requestId))
+    )
+      continue;
+    const turn = item.providerTurnId == null ? undefined : turns.get(item.providerTurnId);
+    if (turn && (turn.promptDropped || turn.status !== "completed")) continue;
+    const attempt = attempts.get(runId);
+    if (attempt && (attempt.status !== "completed" || attempt.id !== turn?.runAttemptId)) continue;
+    const last = byId.get(item.messageId);
+    if (last?.role !== "assistant" || last.runId !== runId || last.streaming) continue;
+    if (last.threadId != null && last.threadId !== item.threadId) continue;
+    const input = items.find((row) => row.type === "user_message");
+    const trigger = input && byId.get(input.messageId);
+    if (trigger?.role !== "user" || trigger.runId !== runId) continue;
+    add(
+      last,
+      trigger,
+      DateTime.toEpochMillis(item.completedAt ?? last.updatedAt ?? last.createdAt),
+    );
+  }
+  return reports;
 }
 
 /** The two sides of an agent whose chat is not loaded, from the lead's record of its tasks. */
@@ -932,27 +990,12 @@ export function ensembleBoard(input: {
     const chat = chats.get(member.key);
     if (chat === undefined) return taskMessages(member);
     const party: EnsembleParty = { member: member.key };
-    const triggers = new Map(chat.messages.map((message) => [message.id, message]));
-    const reports = chat.runs.flatMap((run): EnsembleMessage[] => {
-      const last = runReport(chat, run);
-      const text = last === null ? "" : excerpt(last.text);
-      if (last === null || !text) return [];
-      const trigger = triggers.get(run.userMessageId);
-      return [
-        {
-          key: last.id,
-          at: DateTime.toEpochMillis(run.completedAt!),
-          from: party,
-          to: trigger !== undefined && isUserMessage(trigger) ? "you" : "lead",
-          text,
-        },
-      ];
-    });
+    const reports = boardReports(chat, party);
     return [...received(chat, party), ...reports, ...questionMessages(chat, party, leadThreadId)];
   };
   return [
     ...received(lead, "lead"),
-    ...leadReports(lead),
+    ...boardReports(lead, "lead"),
     ...questionMessages(lead, "lead", leadThreadId),
     ...members.flatMap(memberMessages),
   ].toSorted((a, b) => b.at - a.at);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { modelRates, teamCost, turnsCost } from "./spend.logic";
+import { chatCost, hasUsageGap, modelRates, teamCost, turnsCost } from "./spend.logic";
 
 type Bucket = Parameters<typeof modelRates>[0][number];
 type Turn = NonNullable<Parameters<typeof turnsCost>[0]>[number];
@@ -191,4 +191,27 @@ it("never calls a known subtotal complete when another chat has no usage records
   expect(teamCost([turnsCost([turn], rates), turnsCost([], rates)])).toMatchObject({
     complete: false,
   });
+});
+
+it("checks paged references even when the retained runs and turns match one another", () => {
+  type Chat = NonNullable<Parameters<typeof chatCost>[0]>;
+  const window = {
+    runs: [{ id: "new", startedAt: 1, activeAttemptId: "a" }],
+    providerTurns: [{ ...turn, id: "paid", runAttemptId: "a" }],
+    messages: [{ runId: null }],
+    turnItems: [{ runId: "new", providerTurnId: null }],
+    historyIncomplete: false,
+  } as unknown as Chat;
+  const full = chatCost(window, rates);
+  expect(full.complete).toBe(true);
+  for (const page of [
+    { messages: [{ runId: "old" }] },
+    { turnItems: [{ runId: "old", providerTurnId: null }] },
+    { turnItems: [{ runId: "new", providerTurnId: "missing" }] },
+    { turnItems: [{ runId: null, providerTurnId: "missing" }] },
+  ]) {
+    const merged = { ...window, ...page } as unknown as Chat;
+    expect(hasUsageGap(merged)).toBe(true);
+    expect(chatCost(merged, rates)).toEqual({ ...full, complete: false });
+  }
 });
