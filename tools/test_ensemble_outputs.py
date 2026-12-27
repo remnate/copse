@@ -1,5 +1,7 @@
 """Verify ignored output isolation in disposable repositories."""
+import os
 import shutil
+import subprocess
 import sys
 import unittest
 
@@ -47,6 +49,54 @@ class OutputTests(unittest.TestCase):
         self.verify_outputs(["build/client/dist/app.js", "build/a/b/c/.build/old",
                              "pkg/build/a/b/dist/src/old.js", "pkg/build/other/c/dist/old",
                              "pkg/build/other/c/.build/old"], visible)
+
+    def test_ignored_bytecode_cannot_certify_a_same_size_same_second_edit(self):
+        self.write(".gitignore", "__pycache__/\n")
+        self.write("logic.py", "def answer(): return 1\n")
+        self.write("test_logic.py", "import logic, unittest\n"
+                   "class Test(unittest.TestCase):\n"
+                   "    def test_answer(self): self.assertEqual(logic.answer(), 1)\n")
+        source = self.work / "logic.py"
+        stamp = 1680000000
+        os.utime(source, (stamp, stamp))
+        self.git("add", ".")
+        subprocess.run(["python3", "-I", "-m", "py_compile", "logic.py"],
+                       cwd=self.work, env=self.env, check=True, timeout=10)
+        cache, = (self.work / "__pycache__").glob("logic.*.pyc")
+        original = cache.read_bytes()
+        command = ["python3", "-B", "-m", "unittest", "-q"]
+        self.guard("verify", self.guard("snapshot"), "--", *command)
+        source.write_text("def answer(): return 2\n")
+        os.utime(source, (stamp, stamp))
+        self.git("add", "logic.py")
+        result = self.guard("verify", self.guard("snapshot"), "--", *command, ok=False)
+        self.assertIn("AssertionError: 2 != 1", result)
+        self.assertNotIn("Verified snapshot", result)
+        self.assertEqual(cache.read_bytes(), original)
+
+    def test_ignored_bytecode_in_mixed_and_collapsed_directories(self):
+        self.write(".gitignore", "*.pyc\nbuild/\nnode_modules/\n")
+        tracked = "pkg/__pycache__/kept.pyc"
+        dependency = "node_modules/p/__pycache__/dep.pyc"
+        for name in (tracked, dependency):
+            self.write(name, "current")
+        self.git("add", "-f", tracked)
+        self.verify_outputs(["pkg/__pycache__/old.pyc", "legacy.pyc",
+                             "build/legacy.pyc", "build/pkg/__pycache__/old.pyc"],
+                            [tracked, dependency])
+
+    def test_ignored_directories_can_be_cleaned_and_rebuilt(self):
+        self.write(".gitignore", "dist/\n.build/\n")
+        digest = self.guard("snapshot")
+        for folder in ("dist", "pkg/.build"):
+            stale = folder + "/old/index.js"
+            self.write(stale, "old")
+            self.assertEqual(digest, self.guard("snapshot"))
+            self.guard("verify", digest, "--", "rm", "-rf", folder)
+            self.guard("verify", digest, "--", "sh", "-ec",
+                       'test ! -e "$1"; mkdir "$1"; echo fresh > "$1/index.js"', "sh", folder)
+            self.assertEqual((self.work / stale).read_text(), "old")
+            self.assertFalse((self.work / folder / "index.js").exists())
 
     def test_validated_cache_uses_its_own_ignored_parents(self):
         self.write(".gitignore", ".build/\nbuild/\n")
