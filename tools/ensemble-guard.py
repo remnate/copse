@@ -51,6 +51,16 @@ def snapshot():
     return digest.hexdigest()
 
 
+def ignored_outputs(index_git):
+    # A directory containing tracked sources may be listed one ignored child at a time.
+    paths = index_git("ls-files", "--ignored", "--others", "--directory",
+                      "--exclude-standard", "-z")
+    for raw in paths.split(b"\0"):
+        path = Path(os.fsdecode(raw))
+        if "node_modules" not in path.parts and any(p in (".build", "dist") for p in path.parts):
+            yield path
+
+
 def validate_copse_sources(cache, version, overlay, patch):
     # Reproduce build.sh in a disposable index and object database. No writes to the cache.
     require(cache.resolve() == cache and (cache / ".git").is_dir(), "invalid Copse cache")
@@ -79,26 +89,24 @@ def validate_copse_sources(cache, version, overlay, patch):
             raise ValueError("stale Copse cache; rebuild from the current snapshot") from error
         require(not cached("ls-files", "--others", "--exclude-standard", "-z"),
                 "unexpected sources in Copse cache; rebuild before checking")
+        # Let only the verified cache sources through. Its own generated outputs
+        # are ignored by the upstream repository and must stay invisible to tests.
+        return list(ignored_outputs(cached))
 
 
 def check_outputs():
     root = Path.cwd()
     version_file, overlay, patch = root / "UPSTREAM_VERSION", root / "overlay", root / "patches/hooks.patch"
-    hidden = set()
-    # Ignored output directories must not provide old test suites. Keep dependencies visible.
-    for raw in git("ls-files", "--ignored", "--others", "--directory", "--exclude-standard", "-z").split(b"\0"):
-        path = Path(os.fsdecode(raw))
-        # Mixed directories can contain tracked files. Git lists the ignored children
-        # individually there, so match output components at every depth.
-        if "node_modules" not in path.parts and any(part in (".build", "dist") for part in path.parts):
-            hidden.add(path)
+    hidden = set(ignored_outputs(git))
     if version_file.is_file() and overlay.is_dir() and patch.is_file():
         version = version_file.read_text().strip()
         require(re.fullmatch(r"[a-zA-Z0-9._+-]+", version), "invalid upstream version")
         cache = root / ".build" / f"t3code-{version}"
         if cache.exists():
-            validate_copse_sources(cache, version, overlay, patch)
+            nested = validate_copse_sources(cache, version, overlay, patch)
             hidden.discard(Path(".build"))
+            hidden.discard(cache.relative_to(root))
+            hidden.update(cache.relative_to(root) / path for path in nested)
             hidden.update(p.relative_to(root) for p in cache.parent.iterdir() if p != cache)
     return sorted(str(p) for p in hidden)
 
@@ -168,6 +176,34 @@ def tree_changes(base, tip):
     return dict(zip(map(os.fsdecode, fields[1::2]), fields[::2], strict=True))
 
 
+def preflight(changes):
+    # git apply can change one file before discovering another directory is read-only.
+    for name in changes:
+        parent = Path(name).parent
+        while not parent.exists():
+            parent = parent.parent
+        require(os.access(parent, os.W_OK | os.X_OK), f"cannot update directory: {parent}")
+
+
+def restore_partial(initial, changes, candidate_env):
+    # On a write error Git normally discards its index lock but can leave worktree
+    # writes behind. Restore only paths still matching the exact candidate.
+    if git("write-tree").decode().strip() != initial:
+        return
+    for name, record in changes.items():
+        before, after, *_ = record.split()
+        path = Path(name)
+        if after == b"000000":
+            if not os.path.lexists(path):
+                git("checkout-index", "--", name)  # never overwrite a new file
+        elif not git("--literal-pathspecs", "diff", "--no-ext-diff", "--name-only",
+                     "--", name, env=candidate_env):
+            if before == b":000000":
+                path.unlink()
+            else:
+                git("checkout-index", "--force", "--", name)
+
+
 def apply_batch(base, initial, patch, expected):
     flags = ["-p1", "--whitespace=nowarn"]
     with tempfile.TemporaryDirectory() as directory:
@@ -177,10 +213,18 @@ def apply_batch(base, initial, patch, expected):
         candidate = git("write-tree", env=env).decode().strip()
         require(tree_changes(base, candidate) == expected,
                 "candidate paths or contents differ from worker commits")
-    require(git("write-tree").decode().strip() == initial and
-            git("rev-parse", "HEAD").decode().strip() == base,
-            "index or base changed during validation")
-    git("apply", "--index", *flags, data=patch)
+        changes = tree_changes(initial, candidate)
+        preflight(changes)
+        git("update-index", "--refresh")
+        git("apply", "--index", "--check", *flags, data=patch)
+        require(git("write-tree").decode().strip() == initial and
+                git("rev-parse", "HEAD").decode().strip() == base,
+                "index or base changed during validation")
+        try:
+            git("apply", "--index", *flags, data=patch)
+        except (OSError, subprocess.CalledProcessError):
+            restore_partial(initial, changes, env)
+            raise
     require(git("write-tree").decode().strip() == candidate, "staged tree differs from candidate")
     return candidate
 
@@ -193,14 +237,20 @@ def check_batch(plan, receipt=None, filename=None):
         key = batch_key(plan, filename)
         saved = json.loads(receipt.read() or b"{}")
         initial = git("write-tree").decode().strip()
-        # A full revert produces a clean index but must retain the writer's latest tip.
-        if saved.get("plan") == key or git("status", "--porcelain", "--untracked-files=all"):
-            require(saved.get("plan") == key and saved.get("tree") == initial,
+        # Keep the legacy top-level receipt readable and retain each plan's
+        # latest tips even if another plan was staged and then fully reverted.
+        history = saved.get("history", {})
+        if "plan" in saved:
+            history[saved["plan"]] = dict(tree=saved["tree"], tips=saved["tips"])
+        dirty = git("status", "--porcelain", "--untracked-files=all")
+        if key in history or dirty:
+            require((not dirty or saved.get("plan") == key) and
+                    history.get(key, {}).get("tree") == initial,
                     "index differs from this plan's last staged batch")
             require(not git("diff", "--name-only", "-z") and
                     not git("ls-files", "--others", "--exclude-standard", "-z"),
                     "preserve unstaged or untracked changes")
-            previous = saved["tips"]
+            previous = history[key]["tips"]
 
     patches, tips, expected = [], {}, {}
     for part in plan["parts"]:
@@ -222,13 +272,14 @@ def check_batch(plan, receipt=None, filename=None):
         expected.update(changed)
         if receipt is not None and tip != start:
             patches.append(git("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-                               "--src-prefix=a/", "--dst-prefix=b/", "--binary", start, tip, "--"))
+                               "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", "--binary", start, tip, "--"))
     if receipt is not None:
         patch = b"".join(patches)
         require(patch, "no new changes to integrate")
         tree = apply_batch(base, initial, patch, expected)
         receipt.seek(0)
-        receipt.write(json.dumps(dict(plan=key, tree=tree, tips=tips)).encode())
+        history.pop(key, None)
+        receipt.write(json.dumps(dict(plan=key, tree=tree, tips=tips, history=history)).encode())
         receipt.truncate()
 
 

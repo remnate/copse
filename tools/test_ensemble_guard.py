@@ -117,7 +117,9 @@ class HandoffTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "Linux bwrap only")
     def test_copse_cache_matches_base_overlay_and_patch(self):
-        (self.work / ".gitignore").write_text(".build/\n")
+        (self.work / ".gitignore").write_text(".build/\ndist/\nnode_modules/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "Ignore upstream build products")
         (self.work / "UPSTREAM_VERSION").write_text("1.2.3\n")
         (self.work / "overlay").mkdir()
         (self.work / "overlay/test.ts").write_text("current")
@@ -133,6 +135,13 @@ class HandoffTests(unittest.TestCase):
         digest = self.guard("snapshot")
         original_index = (build / ".git/index").read_bytes()
         self.guard("verify", digest, "--", "grep", "current", src + "/test.ts")
+        (build / "apps/web/dist").mkdir(parents=True)
+        (build / "apps/web/dist/old.js").write_text("old")
+        (build / "node_modules/pkg/dist").mkdir(parents=True)
+        (build / "node_modules/pkg/dist/lib.js").write_text("dependency")
+        self.guard("verify", digest, "--", "test", "-f", src + "/apps/web/dist/old.js", ok=False)
+        self.guard("verify", digest, "--", "test", "-f", src + "/node_modules/pkg/dist/lib.js")
+        self.assertEqual((build / "apps/web/dist/old.js").read_text(), "old")
         for name, bad in [("test.ts", "old"), ("a", "old"), ("extra.ts", "obsolete")]:
             file = build / name
             saved = file.read_bytes() if file.exists() else None
@@ -232,6 +241,94 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.file.read_text(), "replacement")
 
+    def test_late_delivery_after_two_reverted_plans(self):
+        self.branches()
+        for part in self.parts:
+            self.git("switch", "-q", part["owner"])
+            self.git("revert", "--no-edit", part["commit"])
+        self.git("switch", "-q", "integration")
+        first = self.plan
+        writers = self.parts
+        for part in writers:
+            self.plan = first.with_name(part["owner"] + ".json")
+            self.parts = [part]
+            self.save()
+            self.guard("integrate", self.plan)
+            if part["owner"] == "One":
+                stale = self.plan.read_text()
+            part["commit"] = self.git("rev-parse", part["owner"])
+            self.save()
+            self.guard("integrate", self.plan)
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            if part["owner"] == "One":
+                # Migrate an unversioned receipt from before per-plan history.
+                lock = self.work / ".git/copse-integration.lock"
+                saved = json.loads(lock.read_text())
+                saved.pop("history", None)
+                lock.write_text(json.dumps(saved))
+        late = first.with_name("One.json")
+        late.write_text(stale)
+        self.guard("integrate", late, ok=False)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_refresh_mtime_and_pin_context(self):
+        self.file.write_text("one\ntwo\nthree\n")
+        self.git("commit", "-qam", "Initial lines")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-qc", "One")
+        self.file.write_text("one\nchanged\nthree\n")
+        self.git("commit", "-qam", "Edit middle line")
+        self.parts = [dict(owner="One", files=["a"], commit=self.git("rev-parse", "HEAD"))]
+        self.git("switch", "-q", "integration")
+        self.git("config", "diff.context", "0")
+        self.save()
+        later = self.file.stat().st_mtime + 15
+        os.utime(self.file, (later, later))
+        self.guard("integrate", self.plan)
+        self.assertEqual(self.file.read_text(), "one\nchanged\nthree\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write through mode bits")
+    def test_read_only_second_directory_leaves_first_file_clean(self):
+        directory = self.work / "lib"
+        directory.mkdir()
+        (directory / "src").write_text("old\n")
+        self.git("add", "lib/src")
+        self.git("commit", "-qm", "Add nested source")
+        self.base = self.git("rev-parse", "HEAD")
+        self.parts[1]["files"] = ["lib/src"]
+        self.branches()
+        directory.chmod(0o555)
+        try:
+            self.guard("integrate", self.plan, ok=False)
+            self.assertEqual(self.git("status", "--porcelain"), "")
+        finally:
+            directory.chmod(0o755)
+        self.guard("integrate", self.plan)
+
+    def test_failed_apply_restores_only_candidate_content(self):
+        self.branches()
+        guard = runpy.run_path(str(SCRIPT))
+        git = guard["git"]
+
+        def fail(*args, **kwargs):
+            if args[:2] == ("apply", "--index") and "--check" not in args:
+                self.file.write_text("new\n")
+                (self.work / "b").write_text("concurrent edit\n")
+                raise subprocess.CalledProcessError(1, "git apply")
+            return git(*args, **kwargs)
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(
+            guard["check_batch"].__globals__, git=fail
+        ), tempfile.TemporaryFile() as receipt:
+            with self.assertRaises(subprocess.CalledProcessError):
+                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+            self.assertEqual(receipt.tell(), 0)
+        self.assertEqual(self.file.read_text(), "start\n")
+        self.assertEqual((self.work / "b").read_text(), "concurrent edit\n")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
     def test_patch_ignores_user_prefix_and_whitespace_settings(self):
         (self.work / "src").mkdir()
         nested = self.work / "src/a"
@@ -252,6 +349,37 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.git("write-tree"), self.git("rev-parse", tip+"^{tree}"))
         self.assertEqual(self.file.read_text(), "start\n")
         self.assertEqual(nested.read_bytes(), b"new  \n")
+
+    def test_partial_apply_restores_deleted_and_new_paths(self):
+        self.git("switch", "-qc", "One")
+        self.git("rm", "-q", "a")
+        new = self.work / "b"
+        new.write_text("added")
+        self.git("add", "b")
+        self.git("commit", "-qm", "Replace file")
+        self.parts = [dict(owner="One", files=["a", "b"], commit=self.git("rev-parse", "HEAD"))]
+        self.save()
+        self.git("switch", "-q", "integration")
+        guard = runpy.run_path(str(SCRIPT))
+        git = guard["git"]
+
+        def fail(*args, **kwargs):
+            if args[:2] == ("apply", "--index") and "--check" not in args:
+                self.file.unlink()
+                new.write_text("added")
+                raise subprocess.CalledProcessError(1, "git apply")
+            return git(*args, **kwargs)
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(
+            guard["check_batch"].__globals__, git=fail
+        ), tempfile.TemporaryFile() as receipt:
+            with self.assertRaises(subprocess.CalledProcessError):
+                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+        self.assertEqual(self.file.read_text(), "start\n")
+        self.assertFalse(new.exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_wrong_patch_bytes_rejected_before_staging(self):
         self.branches()
