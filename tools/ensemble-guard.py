@@ -52,6 +52,10 @@ def snapshot():
     return digest.hexdigest()
 
 
+OUTPUT_DIRS = (".build", "dist", "__pycache__")
+BYTECODE = (".pyc", ".pyo")
+
+
 def ignored_outputs(index_git, root, cache=None):
     # Git collapses ignored directories, even above the actual output (build/app/dist).
     # Walk only these untracked trees. Keep the largest masks that spare dependencies
@@ -65,10 +69,10 @@ def ignored_outputs(index_git, root, cache=None):
         path = Path(os.fsdecode(raw))
         if not raw or "node_modules" in path.parts or (cache and path.is_relative_to(cache)):
             continue
-        output = any(part in (".build", "dist") for part in path.parts)
+        output = any(part in OUTPUT_DIRS for part in path.parts)
         if raw.endswith(b"/"):
             pending.append((path, output, None))
-        elif output:
+        elif output or path.name.endswith(BYTECODE):
             hidden.add(path)
 
     # Revisit output directories after their children. Collapse them to one mask
@@ -92,10 +96,10 @@ def ignored_outputs(index_git, root, cache=None):
                     children.append(child)
                 if child == cache or entry.name == "node_modules":
                     continue
-                hide = output or entry.name in (".build", "dist")
+                hide = output or entry.name in OUTPUT_DIRS
                 if entry.is_dir(follow_symlinks=False):
                     pending.append((child, hide, None))
-                elif hide:
+                elif hide or entry.name.endswith(BYTECODE):
                     hidden.add(child)
     return hidden
 

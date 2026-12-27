@@ -50,10 +50,11 @@ def masks(project, hidden, omitted):
                     stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 continue
             target = "/work/" + str(path.relative_to(project))
-            if hide and not stat.S_ISDIR(mode):
+            if stat.S_ISDIR(mode):
+                dirs.remove(name)
+            if hide:
                 omitted.append(target)
             elif stat.S_ISDIR(mode):
-                dirs.remove(name)
                 yield from ("--tmpfs", target)
             else:
                 yield from ("--ro-bind", "/dev/null", target)
@@ -69,13 +70,15 @@ def run(project, command, hidden=()):
     omitted = []
     mounts = list(masks(project, set(hidden), omitted))
     if omitted:
-        # Run only after bwrap has mounted the disposable overlay. A null-device
-        # mount would still make a stale file look present and executable.
+        # Remove generated outputs only inside the disposable overlay. Mounting
+        # an empty directory there would keep it present and block clean builds.
         command = [
             "/usr/bin/python3", "-I", "-S", "-c",
-            "import os,sys\n"
+            "import os,shutil,sys\n"
             "n = 2 + int(sys.argv[1])\n"
-            "for path in sys.argv[2:n]: os.unlink(path)\n"
+            "for path in sys.argv[2:n]:\n"
+            "    try: os.unlink(path)\n"
+            "    except IsADirectoryError: shutil.rmtree(path)\n"
             "os.execvp(sys.argv[n], sys.argv[n:])",
             str(len(omitted)), *omitted, *command,
         ]
