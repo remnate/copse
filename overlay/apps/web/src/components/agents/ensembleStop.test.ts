@@ -151,6 +151,18 @@ describe("stopping a team", () => {
     expect(ensembleStopPlan(lead, false, [{ tasks: [held] }], true).targets).toEqual([]);
   });
 
+  it("stops a live child even if its lead still has only the old completed task", () => {
+    const members = [{ tasks: [task("completed")], childActive: true }];
+    expect(ensembleStopPlan(lead, false, members, true)).toEqual({
+      targets: [{ threadId: lead }],
+      unsupported: false,
+    });
+    expect(ensembleStopPlan(lead, false, members, false)).toEqual({
+      targets: [{ threadId: child }],
+      unsupported: false,
+    });
+  });
+
   it("can stop a waiting lead even when every worker has finished", () => {
     const members = [{ tasks: [task("completed")] }];
     expect(ensembleStopPlan(lead, true, members, true).targets).toEqual([{ threadId: lead }]);
