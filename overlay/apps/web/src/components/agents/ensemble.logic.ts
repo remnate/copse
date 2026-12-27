@@ -87,12 +87,51 @@ function plainText(markdown: string): string {
     .trim();
 }
 
+const SNAPSHOT_LINE = /^Snapshot: ([0-9a-f]{64})[ \t]*\r?$/mu;
+const CHECK_LINE = /^Check: ([a-zA-Z0-9_./:@+=,-]+(?: [a-zA-Z0-9_./:@+=,-]+)*)\r?$/mu;
+// Require a direct invocation. The wire projection strips command output, but retains input and exit code.
+const GUARD = /^python3 -I (?:\/[\w.@+-]+)+\/ensemble-guard\.py verify ([0-9a-f]{64}) -- (.+)$/u;
+
+function observedCheck(
+  chat: EnsembleChat | undefined,
+  run: EnsembleChat["runs"][number] | undefined,
+  prompt: string,
+  digest: string | undefined,
+) {
+  if (
+    !chat ||
+    !run ||
+    !digest ||
+    run.completedAt === null ||
+    SNAPSHOT_LINE.exec(prompt)?.[1] !== digest
+  )
+    return false;
+  const expected = CHECK_LINE.exec(prompt)?.[1];
+  if (!expected) return false;
+  const last = chat.turnItems.findLast(
+    (item) =>
+      item.runId === run.id && (item.type === "file_change" || item.type === "command_execution"),
+  );
+  if (
+    last?.type !== "command_execution" ||
+    last.status !== "completed" ||
+    last.completedAt === null ||
+    last.exitCode !== 0 ||
+    last.outputIndicatesFailure
+  )
+    return false;
+  const command = GUARD.exec(last.input.trim());
+  return command?.[1] === digest && command[2] === expected;
+}
+
 function checkerReport(text: string) {
   const count = PROBLEMS_LINE.exec(text.trimStart());
   if (!count) return { problems: null, verification: "unconfirmed" as const, body: text };
   const body = text.trimStart().slice(count[0].length);
   const coverage = VERIFICATION_LINE.exec(body);
-  const evidence = body.slice(coverage?.[0].length ?? 0).trim();
+  const details = body.slice(coverage?.[0].length ?? 0).trim();
+  const snapshot = coverage ? SNAPSHOT_LINE.exec(details) : null;
+  const evidence = snapshot?.index === 0 ? details.slice(snapshot[0].length).trim() : details;
   const problems = Number(count[1]);
   const level = coverage?.[1]?.toLowerCase();
   const verification: Verification =
@@ -107,6 +146,7 @@ function checkerReport(text: string) {
     problems: Number.isSafeInteger(problems) ? problems : null,
     verification,
     body: evidence,
+    digest: snapshot?.index === 0 ? snapshot[1] : undefined,
   };
 }
 
@@ -220,7 +260,7 @@ const taskResult = ({ result }: EnsembleTask) =>
 function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | undefined) {
   const latest = tasks.at(-1)!;
   const result = latest.completedAt === null ? null : taskResult(latest);
-  if (chat === undefined) return { prompt: latest.prompt, result };
+  if (chat === undefined) return { prompt: latest.prompt, result, run: undefined };
   // T3 tags follow-up runs with the task ID. Only the initial task can own an untagged first run.
   const first = chat.runs[0];
   const initial =
@@ -245,18 +285,18 @@ function memberWords(tasks: ReadonlyArray<EnsembleTask>, chat: EnsembleChat | un
     latest.completedAt === null ||
     (latest.result !== null && NO_ANSWER.test(latest.result))
   ) {
-    return { prompt, result };
+    return { prompt, result, run };
   }
   // The task summary can arrive before the child chat catches up to the final answer.
   if (result && !latest.resultOmitted && PROBLEMS_LINE.test(result.trimStart())) {
-    return { prompt, result };
+    return { prompt, result, run };
   }
-  return { prompt, result: runReport(chat, run)?.text ?? result };
+  return { prompt, result: runReport(chat, run)?.text ?? result, run };
 }
 
 /** The agents the lead gave work to, in the order they started. */
 export function ensembleMembers(
-  chat: Pick<EnsembleChat, "subagents">,
+  chat: Pick<EnsembleChat, "subagents"> & Partial<Pick<EnsembleChat, "turnItems">>,
   chats: ReadonlyMap<string, EnsembleChat> = new Map(),
 ): ReadonlyArray<EnsembleMember> {
   const byKey = new Map<string, EnsembleTask[]>();
@@ -274,7 +314,7 @@ export function ensembleMembers(
       tasks.some((task) => CHECKER_FILE.test(task.prompt)) ||
       memberChat?.messages.some(({ role, text }) => role === "user" && CHECKER_FILE.test(text)) ===
         true;
-    const { prompt, result } = memberWords(tasks, memberChat);
+    const { prompt, result, run } = memberWords(tasks, memberChat);
     const state = memberState(tasks);
     const check = checker && state === "done" ? checkerReport(result ?? "") : null;
     return {
@@ -285,13 +325,26 @@ export function ensembleMembers(
       brief: taskBrief(prompt),
       report: result === null ? null : excerpt(result) || null,
       problems: check?.problems ?? null,
-      verification: check?.verification ?? null,
+      verification:
+        check?.verification === "complete" &&
+        check.problems === 0 &&
+        !observedCheck(memberChat, run, prompt, check.digest)
+          ? "unconfirmed"
+          : (check?.verification ?? null),
       state,
       tasks,
     };
   });
   // A worker can be sent back for fixes in the same thread after a successful review.
   let lastWork = -Infinity;
+  for (const item of chat.turnItems ?? []) {
+    if (item.type === "file_change" && item.status !== "failed") {
+      lastWork =
+        item.completedAt === null
+          ? Infinity
+          : Math.max(lastWork, DateTime.toEpochMillis(item.completedAt));
+    }
+  }
   for (const member of members) {
     if (member.checker) continue;
     const end = member.tasks.at(-1)!.completedAt;

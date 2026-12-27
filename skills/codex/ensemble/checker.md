@@ -6,14 +6,21 @@ Change nothing and start no agents. Respect the user's scope and execution limit
 2. For read-only review, trace the permitted paths and check claims within scope. For implementation, try the main user journey without implementation hints, then a relevant edge case. Where safe, try a known bad input or failing fixture to show the check can detect failure. Never break the shared checkout.
 3. Tie evidence to the version you checked. If it changed, repeat affected checks or flag the gap. Count each confirmed defect once. Include the file, line, trigger, expected and actual behavior, and impact. Skip speculation.
 
-Begin every report with two plain English lines and a blank line. Omit the code fences.
+For an executable check the brief specifies an exact Snapshot and Check. Run the trusted helper as your last command, in the project root, without a shell pipeline or extra commands. Use the actual absolute path and values from the brief.
+
+`python3 -I /absolute/path/ensemble-guard.py verify DIGEST -- COMMAND ARGS`
+
+The helper checks the snapshot before and after the isolated command. A failed or missing execution cannot certify success. Never replace the command with a weaker one. When static review is the only permitted action, report its findings and say that no execution took place.
+
+Begin every report with plain English lines, then a blank line. Omit the code fences and omit the Snapshot line if no digest was available.
 
 ```text
 Problems: N
 Verification: complete
+Snapshot: DIGEST
 ```
 
-Replace N with the count of confirmed defects. Use exactly one of these second lines, regardless of the count.
+Replace N with the count of confirmed defects and DIGEST with the exact candidate digest. Use exactly one of these second lines, regardless of the count.
 
 - `Verification: complete` when you verified every agreed requirement on the current version within scope, even if you found defects.
 - `Verification: partial` when only some requirements could be verified.

@@ -490,7 +490,8 @@ describe("checker evidence", () => {
     ["Problems: 0\nVerification: partial\n\nSkipped mobile.", 0, "partial"],
     ["Problems: 0\r\nVerification: blocked\r\n\r\nNo access.", 0, "blocked"],
     ["Problems: 1\nVerification: partial\n\nA crash.", 1, "partial"],
-    [checked, 0, "complete"],
+    [checked, 0, "unconfirmed"],
+    ["Problems: 0\nVerification: complete\n\nТесты не запускались.", 0, "unconfirmed"],
     [finding, 2, "complete"],
   ] as const)("reads %s conservatively", (result, problems, verification) => {
     expect(ensembleMembers({ subagents: [review(result)] })[0]).toMatchObject({
@@ -506,7 +507,7 @@ describe("checker evidence", () => {
     expect(tone("Problems: 0\n\nLooks good.")).toBe("unverified");
     expect(tone("Problems: 0\nVerification: blocked\n\nNo access.")).toBe("unverified");
     expect(tone("Problems: 1\nVerification: partial\n\nA crash.")).toBe("failed");
-    expect(tone(checked)).toBe("done");
+    expect(tone(checked)).toBe("unverified");
     expect(tone(finding)).toBe("failed");
     expect(tone(checked, { status: "failed" })).toBe("failed");
     expect(tone(checked, { status: "cancelled" })).toBe("idle");
@@ -579,6 +580,70 @@ describe("checker evidence", () => {
     expect(current).toMatchObject({ problems: 2, report: "Two broken paths." });
   });
 
+  const digest = "d".repeat(64);
+  const assignment = CHECKER + "Check this version.\nSnapshot: " + digest + "\nCheck: npm test";
+  const receipt = checked.replace("complete", "complete\nSnapshot: " + digest);
+  const cmd = {
+    type: "command_execution",
+    input:
+      "python3 -I /home/me/.local/share/copse/ensemble-guard.py verify " + digest + " -- npm test",
+    runId: oldRun.id,
+    status: "completed",
+    exitCode: 0,
+    completedAt: at(4),
+    outputOmitted: true,
+  };
+  function checkedMember(items: object[], result = receipt, prompt = assignment) {
+    const child = chat({ runs: [oldRun], turnItems: items as EnsembleChat["turnItems"] });
+    return ensembleMembers(
+      { subagents: [review(result, { prompt })] },
+      new Map([[dataAgent, child]]),
+    )[0]!;
+  }
+
+  it("matches the assigned check to the observed command and current snapshot", () => {
+    expect(memberTone(checkedMember([cmd]))).toBe("done");
+    expect(checkedMember([cmd]).report).toBe("The fresh build passed.");
+    expect(memberTone(checkedMember([]))).toBe("unverified");
+    expect(memberTone(checkedMember([cmd], checked))).toBe("unverified");
+    expect(memberTone(checkedMember([cmd], receipt, CHECKER))).toBe("unverified");
+    expect(memberTone(checkedMember([cmd], receipt.replace(digest, "a".repeat(64))))).toBe(
+      "unverified",
+    );
+    expect(
+      memberTone(checkedMember([cmd], receipt, assignment.replace("npm test", "npm run build"))),
+    ).toBe("unverified");
+  });
+
+  it.each([
+    { status: "failed" },
+    { exitCode: 1 },
+    { exitCode: undefined },
+    { runId: "other" },
+    { input: cmd.input + " || true" },
+    { input: "echo " + cmd.input },
+    { outputIndicatesFailure: true },
+    { completedAt: null },
+  ])("rejects missing or contradictory command evidence %j", (patch) => {
+    expect(memberTone(checkedMember([{ ...cmd, ...patch }]))).toBe("unverified");
+  });
+
+  it("does not reuse an earlier check after a failure or file change", () => {
+    expect(memberTone(checkedMember([cmd, { ...cmd, exitCode: 1 }]))).toBe("unverified");
+    expect(memberTone(checkedMember([cmd, { type: "file_change", runId: oldRun.id }]))).toBe(
+      "unverified",
+    );
+  });
+
+  it("marks a stale review after the lead edits the result", () => {
+    const turnItems = [
+      { type: "file_change", status: "completed", completedAt: at(8) },
+    ] as unknown as EnsembleChat["turnItems"];
+    expect(ensembleMembers({ subagents: [review(checked)], turnItems })[0]?.verification).toBe(
+      "outdated",
+    );
+  });
+
   it("requires a fresh check after later worker activity", () => {
     const work = task({
       childThreadId: screenAgent,
@@ -590,7 +655,20 @@ describe("checker evidence", () => {
       "outdated",
     );
     expect(
-      ensembleMembers({ subagents: [review(checked), work, recheck(checked)] })[0]?.verification,
+      ensembleMembers(
+        { subagents: [review(checked), work, { ...recheck(receipt), prompt: assignment }] },
+        new Map([
+          [
+            dataAgent,
+            chat({
+              runs: [{ ...run("r2", "q2", 7, 9), delegatedTaskId: recheck(null).id }],
+              turnItems: [
+                { ...cmd, runId: "r2", completedAt: at(8) },
+              ] as unknown as EnsembleChat["turnItems"],
+            }),
+          ],
+        ]),
+      )[0]?.verification,
     ).toBe("complete");
   });
 });

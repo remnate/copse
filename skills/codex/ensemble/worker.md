@@ -8,6 +8,8 @@ For **review or research**, read only. Inspect the assigned paths and trace actu
 
 For **implementation**, edit only your assigned files. Tell the lead about any change needed elsewhere. Run relevant checks without weakening tests. For a bug fix, show the check failing before the fix and passing afterwards when feasible. In a T3 worktree commit your own changes to its task branch when authorized. In a shared checkout leave them uncommitted.
 
+Use the assigned trusted `ensemble-run.py run -- COMMAND` for offline checks on supported Linux. Missing isolation must be reported. Never fall back silently or send files yourself. Give the lead a neutral commit title without private terms or spoilers and check it against the agreed restrictions before committing.
+
 Raise blockers, overlapping changes and lost work with the lead promptly. Save progress through the task's normal outputs. After an interruption, verify existing results before repeating work.
 
 Return a concise report with the result, commands or steps and observed outcomes, gaps, and the worktree commit or changed files you checked.

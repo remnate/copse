@@ -13,6 +13,8 @@ For review or research, read only. Trace actual behavior, cite file and line for
 
 Stop only your own task processes by handle or verified PID. Never kill by name or pattern. Transfer only explicitly authorized files, reapplying the same allowlist on retries. Keep secrets and personal data out of transfers and reports.
 
+Use the assigned trusted `ensemble-run.py run -- COMMAND` for offline checks on supported Linux. Missing isolation must be reported. Never fall back silently or send files yourself. Give the lead a neutral commit title without private terms or spoilers and check it against the agreed restrictions before committing.
+
 Raise blockers, overlapping changes and lost work with the lead promptly. Save progress through the task's normal outputs. After an interruption, verify existing results before repeating work.
 
 Keep the report under ten lines. Start with one sentence on the outcome. Include the branch, commit or changed files checked, commands or steps, observed results and gaps.

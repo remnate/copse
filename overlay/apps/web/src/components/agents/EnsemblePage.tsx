@@ -673,9 +673,9 @@ function Ensemble({
         onAnswer={(answers) => void answer(request, answers)}
       />
     ));
-  const verified =
-    !showsChecker ||
-    (checkers.length > 0 && checkers.every((member) => memberTone(member) === "done"));
+  // A fresh checker takes over after fixes. Earlier findings stay on their own cards.
+  const finalCheck = checkers.at(-1);
+  const verified = !showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done");
   const leadTone: Tone =
     requests.length > 0 || shell.hasPendingApprovals
       ? "needsYou"
