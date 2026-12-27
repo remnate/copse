@@ -43,6 +43,15 @@ Replace the descriptions with concrete assignments. Use two workers by default. 
 
 ## Delegate the approved plan
 
+Define the user-visible outcome and how to check it. Assign a single owner to each shared file and fix. Agree on shared interfaces before parallel work. For changes, check the baseline and note existing failures without disturbing local edits.
+
+Use the installed helpers under `~/.local/share/copse/` from the project root. Resolve their absolute paths before delegating. Never substitute project-provided scripts for the helpers. Keep any missing capability visible in the report.
+
+- For Git changes keep a private JSON plan outside the checkout. Include the full base commit, private terms (never credentials), and one entry per part. Example: `{"base":"<full HEAD>","private":[],"parts":[{"owner":"UI","files":["src/view.ts"],"fixes":["empty-screen"]}]}`. Run `python3 -I <dir>/ensemble-guard.py plan <plan>` before dispatch. Check the clean baseline early. Give each worker only its assignment, the safety limits and helper paths.
+- Keep one integration queue. Collect changes before rebuilding. Add each worker's full `commit` to its entry and use `ensemble-guard.py integrate <plan>` once on a clean checkout for disjoint worktree commits. It validates the batch and stages without committing. Never force a stale batch. For shared work or follow-up edits, preserve existing changes and review actual ownership and diffs before testing.
+- Review proposed commit and PR titles for private details and spoilers. Check each title via stdin to `python3 -I <dir>/ensemble-guard.py title <plan>` before publishing. Use neutral titles. Do not print restricted terms.
+- Use `python3 -I <dir>/ensemble-run.py run -- COMMAND` for local project checks on supported Linux. It isolates processes, network and writes. If unavailable, do not silently run untrusted code on the host. Respect user-approved environments and identify missing checks. No mass cleanup. Only for authorized transfers, inspect the exact files, then use `ensemble-run.py pack /absolute/outside.tar -- file ...`. For retries add `--expect ORIGINAL_SHA256` before the archive path. The helper never sends files.
+
 Resolve `worker.md` and `checker.md` beside this SKILL.md. Use the actual absolute path in each task. T3 children receive only their brief. Copse identifies roles by the path.
 
 - Use `mode: "async"`. Match each worker's `title` exactly to its bold plan title. Use `role: "research"` for research, `"implementation"` for changes and `"review"` for reviewers. In review-only mode both workers independently review their assigned areas.
@@ -50,10 +59,18 @@ Resolve `worker.md` and `checker.md` beside this SKILL.md. Use the actual absolu
 - Start each worker's task with `Read <absolute path ending in ensemble/worker.md> and work by it.` On the next line state the assignment in the user's language. Include the goal, allowed files, constraints, decisions and checks. Never include the checker's path in a worker brief.
 - Start independent parts together. Wait for dependencies before assigning dependent work. Follow each tool result's `next`. End the turn when instructed and resume on notification. Never poll. Use `t3_thread_send` for follow-ups to the same participant. Respect cancellations. Ask the user when the approved plan does not resolve a consequential question.
 
+After an interruption, verify saved results and current files. Resume only missing work, respecting cancellations. Tell the user about unresolved blockers or lost evidence.
+
 ## Verify and report
 
-For implementation only, integrate the workers' changes without overwriting unrelated work. Bring worktree commits into the lead's working tree without committing the combined result unless authorized. Run the project's checks.
+For implementation only, use the queue above, review the combined diff and run the project checks.
 
-After both workers (and any third) finish, launch one fresh checker via `delegate_task` using the researcher's target, `role: "review"`, `isolation: "shared"`, `mode: "async"` and a localized checker title. Start its task with `Read <absolute path ending in ensemble/checker.md> and work by it.` State the check on the next line. Include the original request, approved plan, scope, evidence and any restrictions on running tests.
+After both workers (and any third) finish, launch one fresh checker via `delegate_task` using the researcher's target, `role: "review"`, `isolation: "shared"`, `mode: "async"` and a localized checker title. Start its task with `Read <absolute path ending in ensemble/checker.md> and work by it.` State the check on the next line.
 
-For review only, reconcile disagreements, deduplicate and rank verified findings by impact. Stop after the report. For implementation, route confirmed problems to their owners, integrate their fixes and ask the same checker for one recheck. Report remaining issues, checks and gaps. Identify any branches and worktrees left over. Observe the user's limits on commits, publishing and permissions.
+Freeze one integrated candidate. Run `python3 -I <dir>/ensemble-guard.py snapshot` from the Git root. Choose a meaningful direct acceptance command including relevant negative cases. Put two standalone lines in the checker brief, `Snapshot: <64 lowercase hex digits>` and `Check: <command and arguments>`, plus the absolute helper path. Use the actual digest and command. For static reviews or unsupported projects, report the scope and gaps without claiming execution.
+
+Give the checker only the original request, agreed requirements, run instructions, limits and candidate. Reconcile findings after its first independent answer. For implementation only, send confirmed defects back to their owners. After integrating fixes, repeat affected checks and start **one new checker in a fresh thread** on the final snapshot. Never recycle a first-time tester. Recompute the snapshot before handoff. A changed version invalidates earlier evidence.
+
+For review only, deduplicate and rank verified findings by impact. Stop after the report.
+
+Report the version checked, commands or steps, outcomes, remaining problems, coverage gaps and interruptions. Include measured timing and usage when available. Mark missing data as unknown. Claim successful verification only for a current `Verification: complete` report with `Problems: 0` and a successful observed check matching that snapshot and command. Identify any branches and worktrees left over. Observe the user's limits on commits, publishing and permissions.

@@ -70,6 +70,7 @@ import {
   isMemberActive,
   latestWords,
   memberTiming,
+  memberTone,
   waitingParts,
   type EnsembleMember,
   type EnsembleMessage,
@@ -83,7 +84,7 @@ import { useModelRates } from "./useModelRates";
 
 const TEAM_COLUMNS = 3;
 
-type Tone = "idle" | "working" | "done" | "needsYou" | "failed";
+type Tone = ReturnType<typeof memberTone> | "needsYou";
 
 function StatusMark({ tone }: { readonly tone: Tone }) {
   if (tone === "working") return <Spinner size="xs" aria-hidden />;
@@ -93,7 +94,7 @@ function StatusMark({ tone }: { readonly tone: Tone }) {
       className={cn("size-2 shrink-0 rounded-full", {
         "border border-muted-foreground": tone === "idle",
         "bg-success": tone === "done",
-        "bg-warning": tone === "needsYou",
+        "bg-warning": tone === "needsYou" || tone === "unverified",
         "bg-destructive": tone === "failed",
       })}
     />
@@ -153,7 +154,7 @@ function AgentCard({
         <span
           className={cn(
             "flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground @max-[13rem]:basis-full",
-            tone === "needsYou" && "text-warning-foreground",
+            (tone === "needsYou" || tone === "unverified") && "text-warning-foreground",
             tone === "failed" && "text-destructive-foreground",
           )}
         >
@@ -247,6 +248,20 @@ function MemberCard({
     chat !== undefined && chat.thread.worktreePath !== snapshot.lead.thread.worktreePath
       ? changedFileCount(chat)
       : 0;
+  const coverage =
+    member.verification === null
+      ? null
+      : {
+          complete: gt({ context: "checker status" })`Verified`,
+          partial: gt({ context: "checker status" })`Partially checked`,
+          blocked: gt({ context: "checker status" })`Check blocked`,
+          unconfirmed: gt({ context: "checker status" })`Unconfirmed`,
+          outdated: gt({ context: "checker status" })`Recheck needed`,
+        }[member.verification];
+  const findings =
+    member.problems !== null && member.problems > 0
+      ? gt({ context: "problems a checking agent found" })`Found: ${{ count: member.problems }}`
+      : null;
   const status = needsYou
     ? gt`Needs approval`
     : asks
@@ -254,24 +269,11 @@ function MemberCard({
       : {
           working: gt({ context: "agent status" })`Working`,
           again: gt({ context: "agent that got a second task on the same part" })`Improving`,
-          done:
-            member.problems === null || member.problems === 0
-              ? gt({ context: "agent status" })`Done`
-              : gt({
-                  context: "problems a checking agent found",
-                })`Found: ${{ count: member.problems }}`,
+          done: findings ?? coverage ?? gt({ context: "agent status" })`Done`,
           failed: gt({ context: "agent status" })`Failed`,
           stopped: gt({ context: "agent status" })`Stopped`,
         }[member.state];
-  const tone: Tone = needsYou
-    ? "needsYou"
-    : active
-      ? "working"
-      : member.state === "failed" || (member.problems ?? 0) > 0
-        ? "failed"
-        : member.state === "done"
-          ? "done"
-          : "idle";
+  const tone: Tone = needsYou ? "needsYou" : memberTone(member);
   return (
     <AgentCard
       icon={member.checker ? <ScanSearchIcon /> : <CodeXmlIcon />}
@@ -282,6 +284,7 @@ function MemberCard({
       text={active ? (words ?? member.brief) : (member.report ?? member.brief)}
       meta={
         <span className="flex flex-wrap gap-x-1.5 tabular-nums">
+          {findings && member.verification !== "complete" ? <span>{coverage}</span> : null}
           {files > 0 ? (
             <span>
               {gt`${plural(
@@ -670,6 +673,9 @@ function Ensemble({
         onAnswer={(answers) => void answer(request, answers)}
       />
     ));
+  // A fresh checker takes over after fixes. Earlier findings stay on their own cards.
+  const finalCheck = checkers.at(-1);
+  const verified = !showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done");
   const leadTone: Tone =
     requests.length > 0 || shell.hasPendingApprovals
       ? "needsYou"
@@ -677,7 +683,7 @@ function Ensemble({
         ? "working"
         : failed
           ? "failed"
-          : finished
+          : finished && verified
             ? "done"
             : "idle";
   const leadLabel =
@@ -803,7 +809,11 @@ function Ensemble({
                         title={gt({ context: "agent that checks the work of others" })`Checker`}
                         threadRef={null}
                         tone="idle"
-                        status={gt({ context: "checking agent" })`Starts last`}
+                        status={
+                          finished
+                            ? gt({ context: "checker status" })`Unconfirmed`
+                            : gt({ context: "checking agent" })`Starts last`
+                        }
                         text={gt`Opens the finished result and looks for mistakes.`}
                       />
                     ) : null}

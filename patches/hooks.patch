@@ -2080,10 +2080,10 @@ index 987c4c09a9..bb1e2217c0 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index ead24dd3e0..f02f5f9489 100644
+index ead24dd3e0..434525814a 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -13883,5 +13883,86 @@
+@@ -13883,5 +13883,91 @@
    "bb1270b2126e33f3": ["В средах: ", ["count"]],
    "7411bdeb7cecff5d": ["Выйти на всех остальных клиентах в ", ["environment"], "?"],
    "a3ba97233cdeb61c": ["Выйти на всех остальных клиентах в средах (", ["count"], ")?"],
@@ -2123,6 +2123,11 @@ index ead24dd3e0..f02f5f9489 100644
 +  "bebdc516be6dea42": "На доске есть вопрос для тебя.",
 +  "b8ad0aa5d3d37c7d": "Ещё не начато",
 +  "0b6c65b598db90e3": "Проверяющий",
++  "dfd7b9a4c5ef2386": "Проверено",
++  "7dd6588b8ebdf5dc": "Проверено частично",
++  "e002e112c7fdf130": "Проверка недоступна",
++  "3c78b3de456844c3": "Нет подтверждения",
++  "126ea40f26bdd8b3": "Нужна перепроверка",
 +  "43e7e86c43ffcc43": "Начнёт последним",
 +  "638fbffcfe4c1548": "Откроет готовый результат и поищет ошибки.",
 +  "ec1b0b35b93d0c88": "Команды пока нет",

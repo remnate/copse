@@ -38,6 +38,15 @@ One agent leads, two or three do the work, and one checks the result at the end.
 - Answer its questions, write to it, or stop everyone from the same page.
 - Open the page from the button in the chat's header, or from the lead's card on the map.
 
+A green checker card requires a complete report, zero problems and a successful recorded check on the assigned snapshot. A missing command, incomplete coverage or an older report cannot certify a result. Another worker task or an observed edit by the lead calls for a new check. The board cannot judge test quality or detect arbitrary edits outside T3.
+
+The lead batches disjoint changes and gives each new checker the agreed requirements before sharing findings. Install the [local helpers](tools/README.md) alongside either skill for integration, title checks, isolated test commands and explicit file selection. Checks need Python 3.11+, Linux and Bubblewrap with temporary overlays. Only commands sent through the helper are isolated.
+
+```sh
+mkdir -p ~/.local/share/copse
+cp tools/ensemble-{guard,run}.py ~/.local/share/copse/
+```
+
 The page follows chats that delegate work through T3 Code. Install the skill for your lead's provider. Both versions can coexist.
 
 ### Codex lead
