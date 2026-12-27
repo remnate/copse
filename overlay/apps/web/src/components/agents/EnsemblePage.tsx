@@ -92,7 +92,7 @@ import {
 } from "./ensembleSession";
 import { EnsembleQuestion, LeadMessageField } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
-import { lowUsageLimit } from "./lowUsageLimit";
+import { lowEnsembleUsageLimit } from "./lowUsageLimit";
 import { chatCost, teamCost, type CostEstimate, type ModelRates } from "./spend.logic";
 import { ensembleReport } from "./ensembleReport";
 import { ensembleStopPlan, heldRunTarget, remoteStopState } from "./ensembleStop";
@@ -468,16 +468,12 @@ function LowLimitNotice({
   const m = useMessages();
   const now = Date.parse(`${useNowMinute()}:00Z`);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  const { instanceId, model } = shell.modelSelection;
-  const low = lowUsageLimit(
-    providers?.find((provider) => provider.instanceId === instanceId),
-    model,
-    now,
-  );
+  const low = lowEnsembleUsageLimit(providers ?? [], shell.modelSelection, now);
   if (low === null) return null;
   const reset = formatResetsIn(low.window, now, m, "in");
   return (
     <p className="m-0 rounded-lg bg-warning-surface px-3 py-2 text-sm text-warning-foreground">
+      <bdi className="font-medium">{low.label}</bdi> ·{" "}
       <T>
         Only <Var>{low.left}</Var>% of a usage limit is left. A team may not finish.
       </T>
