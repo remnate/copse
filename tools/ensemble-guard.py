@@ -51,14 +51,52 @@ def snapshot():
     return digest.hexdigest()
 
 
-def ignored_outputs(index_git):
-    # A directory containing tracked sources may be listed one ignored child at a time.
+def ignored_outputs(index_git, root, cache=None):
+    # Git collapses ignored directories, even above the actual output (build/app/dist).
+    # Walk only these untracked trees. Keep the largest masks that spare dependencies
+    # and the validated cache, which has its own index and ignore rules.
+    hidden = set()
+
+    pending = []
     paths = index_git("ls-files", "--ignored", "--others", "--directory",
                       "--exclude-standard", "-z")
     for raw in paths.split(b"\0"):
         path = Path(os.fsdecode(raw))
-        if "node_modules" not in path.parts and any(p in (".build", "dist") for p in path.parts):
-            yield path
+        if not raw or "node_modules" in path.parts or (cache and path.is_relative_to(cache)):
+            continue
+        output = any(part in (".build", "dist") for part in path.parts)
+        if raw.endswith(b"/"):
+            pending.append((path, output, None))
+        elif output:
+            hidden.add(path)
+
+    # Revisit output directories after their children. Collapse them to one mask
+    # where possible, without holding open descriptors for all their ancestors.
+    while pending:
+        path, output, children = pending.pop()
+        if children is not None:
+            if all(child in hidden for child in children):
+                hidden.difference_update(children)
+                hidden.add(path)
+            continue
+        children = []
+        if output:
+            pending.append((path, True, children))
+        with os.scandir(root / path) as entries:
+            for entry in entries:
+                if entry.name == ".git":
+                    continue
+                child = path / entry.name
+                if output:
+                    children.append(child)
+                if child == cache or entry.name == "node_modules":
+                    continue
+                hide = output or entry.name in (".build", "dist")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((child, hide, None))
+                elif hide:
+                    hidden.add(child)
+    return hidden
 
 
 def validate_copse_sources(cache, version, overlay, patch):
@@ -91,23 +129,23 @@ def validate_copse_sources(cache, version, overlay, patch):
                 "unexpected sources in Copse cache; rebuild before checking")
         # Let only the verified cache sources through. Its own generated outputs
         # are ignored by the upstream repository and must stay invisible to tests.
-        return list(ignored_outputs(cached))
+        return ignored_outputs(cached, cache)
 
 
 def check_outputs():
     root = Path.cwd()
     version_file, overlay, patch = root / "UPSTREAM_VERSION", root / "overlay", root / "patches/hooks.patch"
-    hidden = set(ignored_outputs(git))
+    hidden = set()
+    keep = None
     if version_file.is_file() and overlay.is_dir() and patch.is_file():
         version = version_file.read_text().strip()
         require(re.fullmatch(r"[a-zA-Z0-9._+-]+", version), "invalid upstream version")
         cache = root / ".build" / f"t3code-{version}"
         if cache.exists():
             nested = validate_copse_sources(cache, version, overlay, patch)
-            hidden.discard(Path(".build"))
-            hidden.discard(cache.relative_to(root))
-            hidden.update(cache.relative_to(root) / path for path in nested)
-            hidden.update(p.relative_to(root) for p in cache.parent.iterdir() if p != cache)
+            keep = cache.relative_to(root)
+            hidden.update(keep / path for path in nested)
+    hidden.update(ignored_outputs(git, root, keep))
     return sorted(str(p) for p in hidden)
 
 
