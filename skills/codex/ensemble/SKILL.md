@@ -28,9 +28,11 @@ If Claude exposes a separate `ultracode` toggle, set it to `false` in its option
 
 Inspect the request and relevant files. Identify whether the user wants changes or just a review. In a review, **everyone stays read-only**, including Opus and the lead. No edits, fixes, commits, merges, pushes or PRs. Respect any restriction on executing code.
 
-Ask for approval in one question. Put the whole plan inside the question text so Copse can draw the cards. Keep the numbers, bold titles and one-line descriptions. Localize the wording.
+Ask for approval in one question. Put the whole plan inside the question text so Copse can draw the cards. Start the plan with the literal heading `Ensemble` on its own line. Use this heading only for a new or revised team plan. Give each worker a unique bold title and keep it unchanged when delegating. Localize the remaining text.
 
 ```
+Ensemble
+
 Astra Ultra leads. An independent Astra Ultra checker will verify the result at the end.
 
 1. **Researcher** — Astra Ultra investigates the first part.
@@ -66,6 +68,8 @@ After an interruption, verify saved results and current files. Resume only missi
 For implementation only, use the queue above, review the combined diff and run the project checks.
 
 After both workers (and any third) finish, launch one fresh checker via `delegate_task` using the researcher's target, `role: "review"`, `isolation: "shared"`, `mode: "async"` and a localized checker title. Start its task with `Read <absolute path ending in ensemble/checker.md> and work by it.` State the check on the next line.
+
+Confirm that every approved part has a completed worker. A checker cannot fill a worker slot. If checks overlap and disagree, reconcile the findings and start a fresh check after they have all ended.
 
 Freeze one integrated candidate. Run `python3 -I <dir>/ensemble-guard.py snapshot` from the Git root. Choose a meaningful direct acceptance command including relevant negative cases. Put two standalone lines in the checker brief, `Snapshot: <64 lowercase hex digits>` and `Check: <command and arguments>`, plus the absolute helper path. Use the actual digest and command. For static reviews or unsupported projects, report the scope and gaps without claiming execution.
 
