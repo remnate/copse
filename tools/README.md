@@ -4,12 +4,13 @@ Install the two Python helpers as described in the repository README. Run from t
 
 ## One integration queue
 
-The lead keeps a private plan file outside the project. Give each file and each defect one owner. Use full commit IDs. The private list contains terms that should stay out of titles, including spoilers. Keep actual credentials out of the plan.
+The lead keeps a private plan file outside the project. Give each file and defect one writer. Set `role` to `read-only` for research and review, or `writing` for implementation. Readers can inspect the same files as writers but cannot supply commits or own fixes. A legacy entry with no role is a writer if it specifies files, fixes or a commit. Use full commit IDs. The private list contains terms that should stay out of titles, including spoilers. Keep actual credentials out of the plan.
 
 ```json
 {"base":"<current HEAD>","private":["chapter ending"],"parts":[
-  {"owner":"client","files":["src/ui.ts"],"fixes":["door"]},
-  {"owner":"server","files":["src/server.ts"],"fixes":["inventory"]}
+  {"owner":"research","role":"read-only","files":["src/ui.ts"]},
+  {"owner":"client","role":"writing","files":["src/ui.ts"],"fixes":["door"]},
+  {"owner":"server","role":"writing","files":["src/server.ts"],"fixes":["inventory"]}
 ]}
 ```
 
@@ -19,11 +20,15 @@ python3 -I "$guard" plan "$plan"
 printf '%s\n' 'Fix navigation' | python3 -I "$guard" title "$plan"
 ```
 
-Set `plan` to the file path beforehand. Add a full `commit` per part once ready. Run `python3 -I "$guard" integrate "$plan"` only for authorized changes. Cooperating leads serialize through a Git lock. The helper rechecks the base, titles, file ownership and a clean worktree under the lock, checks the complete patch and stages it without committing. It never pushes. A dirty tree, overlapping edits or changed base require reconciliation. Review shared edits separately. Title checks catch listed terms and common accidental disclosures, not every sensitive fact.
+Set `plan` to the file path beforehand. Add a full `commit` for each writer. Skip integration for review-only plans. Run `python3 -I "$guard" integrate "$plan"` on a clean checkout for authorized changes. Cooperating leads take turns under a Git lock. The helper checks the base, commit titles, file ownership and complete patch, then stages the batch. It never commits or pushes. Title checks catch listed terms and common accidental disclosures.
+
+For a correction, the writer commits on top of the existing worker tip. Update only that writer's `commit` in the same plan and rerun `integrate`. The lock file records the staged tree, a plan fingerprint and worker tips. Only new changes are applied, leaving other writers' work staged. A repeated batch with no changes is rejected. If the base, assignments, previous tips or staged tree differ, or there are unrelated unstaged or untracked changes, reconcile manually. Never reset someone's work to clear a check.
 
 ## Check a frozen version
 
-Run `python3 -I "$guard" snapshot`. This hashes HEAD, the index, tracked contents and non-ignored new files. Ignored inputs and external services are outside the snapshot. Unsupported special entries and submodules can prevent verification.
+Run `python3 -I "$guard" snapshot`. This hashes HEAD, the index, tracked contents and non-ignored new files. Ignored inputs and external services are outside the digest. Unsupported special entries and submodules can prevent verification.
+
+During `verify`, ignored `.build` and `dist` output directories are hidden from the test command. Installed dependencies remain available. For Copse, a prepared `.build/t3code-<version>` can supply tests. The guard reconstructs the pinned release, overlay and patch in a temporary Git index and verifies the cached sources before and after the check. It rejects stale, missing or extra source files and leaves the cache untouched. Refresh a stale build separately in a disposable checkout before relying on it. The guard does not certify dependency contents or compiled bundles.
 
 Give the checker the resulting digest in `Snapshot: DIGEST` and one direct acceptance command in `Check: npm test`. Use plain arguments without shell operators. The last command in the checker run must use the full installed path, the digest and those exact arguments.
 
