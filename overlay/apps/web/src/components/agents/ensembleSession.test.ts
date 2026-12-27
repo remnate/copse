@@ -1,10 +1,26 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
-import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import {
+  EnvironmentId,
+  MessageId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
-import { expect, it, onTestFinished } from "vite-plus/test";
+import * as Option from "effect/Option";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
+  beginEnsembleStop,
+  beginLeadSend,
+  clearEnsembleStop,
+  finishEnsembleStop,
+  finishLeadSend,
+  leadSendAccepted,
+  stopProjected,
   editAnswer,
   editLeadMessage,
   expandTask,
@@ -183,4 +199,138 @@ it("clears omission markers only when each full body arrives", () => {
   expect(expandTask(summary, { prompt: "", result: "preview", resultOmitted: true })).toEqual(
     summary,
   );
+});
+
+function liveState(
+  runs: readonly Partial<OrchestrationV2ThreadProjection["runs"][number]>[] = [],
+  messages: readonly Partial<OrchestrationV2ThreadProjection["messages"][number]>[] = [],
+): EnvironmentThreadState {
+  return {
+    status: "live",
+    sequence: 8,
+    data: Option.some({
+      thread: { id: ref.threadId },
+      runs,
+      messages,
+    } as OrchestrationV2ThreadProjection),
+  } as EnvironmentThreadState;
+}
+
+function openBoard() {
+  onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));
+  const read = () => useEnsembleDrafts.getState().get(threadKey({ ...ref }));
+  const newId = vi.fn(() => MessageId.make("first"));
+  const send = (state = liveState()) => beginLeadSend({ ...ref }, "hello", state, newId);
+  editLeadMessage(ref, "hello");
+  return { read, send, newId };
+}
+
+it("keeps the pending send on reopen and replays the same command and message on retry", () => {
+  const { read, send, newId } = openBoard();
+  const first = send()!;
+  expect(read()?.sending).toBe(first.messageId);
+  expect(send()).toBeNull();
+  const remote = { ...ref, environmentId: EnvironmentId.make("remote") };
+  editLeadMessage(remote, "hello");
+  expect(beginLeadSend(remote, "hello", liveState(), () => MessageId.make("second"))).toBeTruthy();
+  finishLeadSend(ref, first.messageId, false);
+  expect(read()?.message).toBe("hello");
+  expect(send()).toEqual(first);
+  expect(newId).toHaveBeenCalledOnce();
+  finishLeadSend(ref, first.messageId, true);
+  expect(read()).toBeUndefined();
+  expect(send()).toBeNull();
+});
+
+it("leaves new edits alone, even if the user retyped the original text", () => {
+  const { read, send, newId } = openBoard();
+  const first = send()!;
+  editLeadMessage(ref, "changed");
+  editLeadMessage(ref, "hello");
+  expect(send()).toBeNull();
+  finishLeadSend(ref, first.messageId, true);
+  expect(read()?.message).toBe("hello");
+  newId.mockReturnValue(MessageId.make("second"));
+  const second = send()!;
+  expect(second.commandId).not.toBe(first.commandId);
+  finishLeadSend(ref, first.messageId, true);
+  expect(read()?.sending).toBe(second.messageId);
+});
+
+it.each(["queue", "steer"])("reconciles a late %s acceptance before dispatch on reopen", (kind) => {
+  const { read, send, newId } = openBoard();
+  const { messageId } = send()!;
+  finishLeadSend(ref, messageId, false);
+  const message = { threadId: ref.threadId, role: "user" as const, id: messageId };
+  const accepted =
+    kind === "queue"
+      ? liveState([{ threadId: ref.threadId, userMessageId: messageId, status: "queued" }])
+      : liveState([], [{ ...message, runId: RunId.make("existing") }]);
+  expect(leadSendAccepted(ref, { ...accepted, status: "cached" }, messageId)).toBe(false);
+  expect(leadSendAccepted(ref, liveState([], [{ ...message, runId: null }]), messageId)).toBe(
+    false,
+  );
+  expect(leadSendAccepted(ref, accepted, MessageId.make("different"))).toBe(false);
+  expect(send(accepted)).toBeNull();
+  expect(newId).toHaveBeenCalledOnce();
+  expect(read()).toBeUndefined();
+});
+
+it("protects Stop through remount, delayed queue projection, timeout and a superseded reply", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { read, send } = openBoard();
+  const first = beginEnsembleStop(ref, 7)!;
+  expect(beginEnsembleStop({ ...ref }, 7)).toBeNull();
+  for (let i = 0; i < 70; i++) editLeadMessage({ ...ref, threadId: ThreadId.make(String(i)) }, "x");
+  expect(read()?.stop?.phase).toBe("pending");
+  expect(send()).toBeNull();
+  vi.advanceTimersByTime(10_000);
+  expect(read()?.stop?.phase).toBe("unconfirmed");
+  expect(send()).toBeNull();
+  const retry = beginEnsembleStop({ ...ref }, 7)!;
+  finishEnsembleStop(ref, first, 9, false);
+  expect(read()?.stop?.token).toBe(retry);
+  expect(stopProjected(ref, liveState(), read()!.stop!)).toBe(false);
+  finishEnsembleStop(ref, retry, 8, false);
+  const stop = read()!.stop!;
+  expect(stopProjected(ref, { ...liveState(), sequence: 7 }, stop)).toBe(false);
+  expect(stopProjected(ref, { ...liveState(), status: "cached" }, stop)).toBe(false);
+  expect(stopProjected(ref, liveState([{ status: "queued" }]), stop)).toBe(false);
+  const held = liveState([{ status: "queued", queueHeld: true }]);
+  expect(stopProjected(ref, held, stop)).toBe(true);
+  clearEnsembleStop(ref, stop);
+  expect(send(held)).toBeNull();
+  expect(send(liveState([{ status: "cancelled" }]))).toBeTruthy();
+});
+
+it("unlocks an idle board when the stop receipt and a late live snapshot agree", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { read, send } = openBoard();
+  const token = beginEnsembleStop(ref, 7)!;
+  finishEnsembleStop(ref, token, 8, false);
+  vi.advanceTimersByTime(11_000);
+  const stop = read()!.stop!;
+  expect(stopProjected(ref, liveState([{ status: "running" }]), stop)).toBe(false);
+  expect(stopProjected(ref, liveState([{ status: "interrupted" }]), stop)).toBe(true);
+  clearEnsembleStop(ref, stop);
+  expect(send()).toBeTruthy();
+});
+
+it("requires new live evidence if Stop loses its reply while the board is closed", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { read } = openBoard();
+  beginEnsembleStop(ref, 8);
+  vi.advanceTimersByTime(11_000);
+  const stop = read()!.stop!;
+  expect(stopProjected(ref, liveState(), stop)).toBe(false);
+  expect(stopProjected(ref, { ...liveState(), sequence: 9 }, stop)).toBe(true);
 });
