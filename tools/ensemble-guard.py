@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check an Ensemble handoff, integrate a disjoint batch or verify a local snapshot."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -216,7 +217,7 @@ def tree_changes(base, tip):
 
 def preflight(before, after):
     # A file being deleted can be the parent of an incoming path.
-    for path in before | after:
+    for path in before.keys() | after:
         parent = path.parent
         while parent in before or not parent.is_dir():
             parent = parent.parent
@@ -224,6 +225,21 @@ def preflight(before, after):
     originals = {path: path.lstat() for path in before}
     require(all(stat.S_ISREG(i.st_mode) or stat.S_ISLNK(i.st_mode) for i in originals.values()),
             "cannot replace a submodule or special file")
+    # diff and apply can trust the index's stat cache even when the file changed.
+    # Ask Git to apply the path's clean filters to the actual bytes. Symlink
+    # blobs contain the destination name, never the file it points to.
+    for path, info in originals.items():
+        if stat.S_ISLNK(info.st_mode):
+            blob = git("hash-object", "--stdin", data=os.fsencode(os.readlink(path)))
+        else:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as src:
+                require(os.path.samestat(info, os.fstat(fd)), f"file replaced: {path}")
+                blob = subprocess.run(
+                    ["git", "--no-optional-locks", "hash-object", f"--path={path}", "--stdin"],
+                    stdin=src, stdout=subprocess.PIPE, check=True,
+                ).stdout
+        require(blob.strip() == before[path], f"preserve local changes to {path}")
     return originals
 
 
@@ -238,7 +254,8 @@ def unchanged(path, info, *, moved=False):
             and (moved or current.st_ctime_ns == info.st_ctime_ns))
 
 
-def publish_batch(index, lock, base, candidate, before, after, incoming):
+@contextmanager
+def publish_files(index, lock, base, candidate, before, after, incoming):
     # Keep originals outside the automatically cleaned checkout. If another writer
     # occupies a path during recovery, leave that writer's file and the backup intact.
     backup = Path(tempfile.mkdtemp(prefix="copse-recovery-", dir=index.parent))
@@ -283,7 +300,7 @@ def publish_batch(index, lock, base, candidate, before, after, incoming):
                 all(unchanged(path, info) for path, info in published.items()) and
                 all(unchanged(original, before[path], moved=True) for path, original in saved),
                 "concurrent modification during integration")
-        os.replace(lock, index)
+        yield
     except BaseException:
         for path, info in published.items():
             if unchanged(path, info):
@@ -325,13 +342,52 @@ def publish_batch(index, lock, base, candidate, before, after, incoming):
             backup.rmdir()
 
 
-def apply_batch(base, initial, patch, expected):
+def read_receipt(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, "rb") as src:
+        return json.loads(src.read() or b"{}")
+
+
+def recover_receipt(path, initial):
+    # If publication stopped between the two renames, the index tells us
+    # which complete receipt applies. An unrelated tree requires reconciliation.
+    pending = path.with_suffix(".pending")
+    prepared = read_receipt(pending)
+    if prepared:
+        if prepared.get("tree") == initial:
+            os.replace(pending, path)
+        else:
+            require(prepared.get("previous") == initial, "index changed during recovery; reconcile the batch")
+            pending.unlink()
+    return read_receipt(path)
+
+
+def prepare_receipt(pending, record):
+    # No worktree files have moved yet. A short write or sync error here
+    # must leave the previous receipt and its index untouched.
+    fd, name = tempfile.mkstemp(dir=pending.parent, prefix="copse-receipt-")
+    try:
+        with os.fdopen(fd, "wb") as dst:
+            dst.write(json.dumps(record).encode())
+            dst.flush()
+            os.fsync(dst.fileno())
+        os.replace(name, pending)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def apply_batch(base, initial, patch, expected, receipt, record):
     flags = ["-p1", "--whitespace=nowarn"]
     git("update-index", "--refresh")
     index = Path(os.fsdecode(git("rev-parse", "--git-path", "index").rstrip(b"\n"))).absolute()
     lock = index.with_name(index.name + ".lock")
+    pending = receipt.with_suffix(".pending")
     # Git commands use a private copy under the standard index lock. Publish it
     # only after all worktree writes and the final checks have succeeded.
+    installed = False
     with lock.open("xb") as stream:
         try:
             stream.write(index.read_bytes())
@@ -345,7 +401,7 @@ def apply_batch(base, initial, patch, expected):
             require(tree_changes(base, candidate) == expected,
                     "candidate paths or contents differ from worker commits")
             changes = tree_changes(initial, candidate)
-            before = {Path(p) for p, r in changes.items() if not r.startswith(b":000000 ")}
+            before = {Path(p): r.split()[2] for p, r in changes.items() if not r.startswith(b":000000 ")}
             after = {Path(p) for p, r in changes.items() if r.split()[1] != b"000000"}
             originals = preflight(before, after)
             git("apply", "--index", "--check", *flags, data=patch)
@@ -358,11 +414,17 @@ def apply_batch(base, initial, patch, expected):
                     paths = b"".join(os.fsencode(path) + b"\0" for path in after)
                     git("checkout-index", "--prefix=" + directory + "/", "-z", "--stdin",
                         data=paths, env=env)
-                publish_batch(index, lock, base, candidate, originals, after, Path(directory))
+                prepare_receipt(pending, dict(record, previous=initial, tree=candidate))
+                with publish_files(index, lock, base, candidate, originals, after, Path(directory)):
+                    os.replace(lock, index)
+                    installed = True
         except BaseException:
-            lock.unlink(missing_ok=True)
+            # After publication another Git operation may already hold a new index.lock.
+            if not installed and lock.exists():
+                lock.unlink()
+                pending.unlink(missing_ok=True)
             raise
-    return candidate
+    os.replace(pending, receipt)
 
 
 def check_batch(plan, receipt=None, filename=None):
@@ -371,8 +433,8 @@ def check_batch(plan, receipt=None, filename=None):
     previous = {}
     if receipt is not None:
         key = batch_key(plan, filename)
-        saved = json.loads(receipt.read() or b"{}")
         initial = git("write-tree").decode().strip()
+        saved = recover_receipt(receipt, initial)
         # Keep the legacy top-level receipt readable and retain each plan's
         # latest tips even if another plan was staged and then fully reverted.
         history = saved.get("history", {})
@@ -412,11 +474,9 @@ def check_batch(plan, receipt=None, filename=None):
     if receipt is not None:
         patch = b"".join(patches)
         require(patch, "no new changes to integrate")
-        tree = apply_batch(base, initial, patch, expected)
-        receipt.seek(0)
         history.pop(key, None)
-        receipt.write(json.dumps(dict(plan=key, tree=tree, tips=tips, history=history)).encode())
-        receipt.truncate()
+        record = dict(plan=key, tips=tips, history=history)
+        apply_batch(base, initial, patch, expected, receipt, record)
 
 
 def main():
@@ -448,10 +508,12 @@ def main():
         check_batch(read_plan(args.plan))
     else:
         # Cooperating leads take turns. Recheck base, ownership and cleanliness *inside* the lock.
-        lock = Path(os.fsdecode(git("rev-parse", "--git-path", "copse-integration.lock").strip()))
+        # The flock inode must survive every replacement of the legacy receipt.
+        receipt = Path(os.fsdecode(git("rev-parse", "--git-path", "copse-integration.lock").rstrip(b"\n")))
+        lock = receipt.with_suffix(".flock")
         with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            check_batch(read_plan(args.plan), fd, args.plan)
+            check_batch(read_plan(args.plan), receipt, args.plan)
         print("Batch staged. Run the integrated checks before committing.")
 
 
