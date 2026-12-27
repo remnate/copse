@@ -176,56 +176,154 @@ def tree_changes(base, tip):
     return dict(zip(map(os.fsdecode, fields[1::2]), fields[::2], strict=True))
 
 
-def preflight(changes):
-    # git apply can change one file before discovering another directory is read-only.
-    for name in changes:
-        parent = Path(name).parent
-        while not parent.exists():
+def preflight(before, after):
+    # A file being deleted can be the parent of an incoming path.
+    for path in before | after:
+        parent = path.parent
+        while parent in before or not parent.is_dir():
             parent = parent.parent
         require(os.access(parent, os.W_OK | os.X_OK), f"cannot update directory: {parent}")
+    originals = {path: path.lstat() for path in before}
+    require(all(stat.S_ISREG(i.st_mode) or stat.S_ISLNK(i.st_mode) for i in originals.values()),
+            "cannot replace a submodule or special file")
+    return originals
 
 
-def restore_partial(initial, changes, candidate_env):
-    # On a write error Git normally discards its index lock but can leave worktree
-    # writes behind. Restore only paths still matching the exact candidate.
-    if git("write-tree").decode().strip() != initial:
-        return
-    for name, record in changes.items():
-        before, after, *_ = record.split()
-        path = Path(name)
-        if after == b"000000":
-            if not os.path.lexists(path):
-                git("checkout-index", "--", name)  # never overwrite a new file
-        elif not git("--literal-pathspecs", "diff", "--no-ext-diff", "--name-only",
-                     "--", name, env=candidate_env):
-            if before == b":000000":
-                path.unlink()
+def unchanged(path, info, *, moved=False):
+    try:
+        current = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    # A rename or hard link changes ctime, even without a content change.
+    return (os.path.samestat(current, info) and current.st_mode == info.st_mode
+            and current.st_mtime_ns == info.st_mtime_ns and current.st_size == info.st_size
+            and (moved or current.st_ctime_ns == info.st_ctime_ns))
+
+
+def publish_batch(index, lock, base, candidate, before, after, incoming):
+    # Keep originals outside the automatically cleaned checkout. If another writer
+    # occupies a path during recovery, leave that writer's file and the backup intact.
+    backup = Path(tempfile.mkdtemp(prefix="copse-recovery-", dir=index.parent))
+    saved, published, removed, created = [], {}, {}, []
+    try:
+        for path, info in before.items():
+            require(unchanged(path, info), f"file changed during integration: {path}")
+            original = backup / str(len(saved))
+            path.rename(original)
+            saved.append((path, original))
+            require(unchanged(original, info, moved=True), f"file replaced during integration: {path}")
+
+        # Remove only empty directories that block a directory-to-file transition.
+        parents = {d for path in before for d in path.parents}
+        for directory in sorted(parents, key=lambda d: -len(d.parts)):
+            if directory in after or after.intersection(directory.parents):
+                mode = directory.stat().st_mode
+                directory.rmdir()
+                removed[directory] = mode
+
+        for path in sorted(after):
+            for parent in reversed(path.parents):
+                if not os.path.lexists(parent):
+                    parent.mkdir()
+                    created.append(parent)
+                require(stat.S_ISDIR(parent.lstat().st_mode), f"unsafe parent: {parent}")
+            # Publish without replacement. A matching blob (even byte-for-byte)
+            # cannot establish who created a file on a failed write.
+            source = incoming / path
+            info = source.lstat()
+            os.link(source, path, follow_symlinks=False)
+            linked = source.lstat()
+            require(unchanged(path, info, moved=True), f"file changed during integration: {path}")
+            published[path] = linked
+
+        env = dict(os.environ, GIT_INDEX_FILE=str(lock))
+        git("update-index", "--refresh", env=env)
+        require(git("write-tree", env=env).decode().strip() == candidate and
+                git("rev-parse", "HEAD").decode().strip() == base, "index or base changed during integration")
+        deleted = before.keys() - after - set(created)
+        require(all(after.intersection(path.parents) or not os.path.lexists(path) for path in deleted) and
+                all(unchanged(path, info) for path, info in published.items()) and
+                all(unchanged(original, before[path], moved=True) for path, original in saved),
+                "concurrent modification during integration")
+        os.replace(lock, index)
+    except BaseException:
+        for path, info in published.items():
+            if unchanged(path, info):
+                # A writer can still replace the path after the check. Move
+                # first, then verify the captured inode before discarding it.
+                captured = backup / str(len(saved))
+                try:
+                    path.rename(captured)
+                except OSError:
+                    continue
+                if unchanged(captured, info, moved=True):
+                    captured.unlink()
+                else:
+                    saved.append((path, captured))
+        for directory in reversed(created):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass  # A concurrent edit can keep the new directory in use.
+        for directory, mode in reversed(removed.items()):
+            if not os.path.lexists(directory):
+                directory.mkdir()
+                directory.chmod(stat.S_IMODE(mode))
+        for path, original in reversed(saved):
+            try:
+                os.link(original, path, follow_symlinks=False)
+                original.unlink()
+            except OSError:
+                print(f"Could not restore {path}, original retained at {original}", file=sys.stderr)
+        raise
+    else:
+        for path, original in saved:
+            if unchanged(original, before[path], moved=True):
+                original.unlink()
             else:
-                git("checkout-index", "--force", "--", name)
+                print(f"Changed original retained at {original}", file=sys.stderr)
+    finally:
+        if not any(backup.iterdir()):
+            backup.rmdir()
 
 
 def apply_batch(base, initial, patch, expected):
     flags = ["-p1", "--whitespace=nowarn"]
-    with tempfile.TemporaryDirectory() as directory:
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(directory, "index")))
-        git("read-tree", initial, env=env)
-        git("apply", "--cached", *flags, data=patch, env=env)
-        candidate = git("write-tree", env=env).decode().strip()
-        require(tree_changes(base, candidate) == expected,
-                "candidate paths or contents differ from worker commits")
-        changes = tree_changes(initial, candidate)
-        preflight(changes)
-        git("update-index", "--refresh")
-        git("apply", "--index", "--check", *flags, data=patch)
-        require(git("write-tree").decode().strip() == initial and
-                git("rev-parse", "HEAD").decode().strip() == base,
-                "index or base changed during validation")
+    git("update-index", "--refresh")
+    index = Path(os.fsdecode(git("rev-parse", "--git-path", "index").rstrip(b"\n"))).absolute()
+    lock = index.with_name(index.name + ".lock")
+    # Git commands use a private copy under the standard index lock. Publish it
+    # only after all worktree writes and the final checks have succeeded.
+    with lock.open("xb") as stream:
         try:
-            git("apply", "--index", *flags, data=patch)
-        except (OSError, subprocess.CalledProcessError):
-            restore_partial(initial, changes, env)
+            stream.write(index.read_bytes())
+            stream.close()
+            env = dict(os.environ, GIT_INDEX_FILE=str(lock))
+            require(git("write-tree", env=env).decode().strip() == initial and
+                    git("rev-parse", "HEAD").decode().strip() == base,
+                    "index or base changed during validation")
+            git("apply", "--cached", *flags, data=patch, env=env)
+            candidate = git("write-tree", env=env).decode().strip()
+            require(tree_changes(base, candidate) == expected,
+                    "candidate paths or contents differ from worker commits")
+            changes = tree_changes(initial, candidate)
+            before = {Path(p) for p, r in changes.items() if not r.startswith(b":000000 ")}
+            after = {Path(p) for p, r in changes.items() if r.split()[1] != b"000000"}
+            originals = preflight(before, after)
+            git("apply", "--index", "--check", *flags, data=patch)
+            with tempfile.TemporaryDirectory(dir=index.parent) as directory:
+                # Recovery also needs non-replacing links, even for a delete-only batch.
+                probe = Path(directory, "link-test")
+                os.link(lock, probe)
+                probe.unlink()
+                if after:
+                    paths = b"".join(os.fsencode(path) + b"\0" for path in after)
+                    git("checkout-index", "--prefix=" + directory + "/", "-z", "--stdin",
+                        data=paths, env=env)
+                publish_batch(index, lock, base, candidate, originals, after, Path(directory))
+        except BaseException:
+            lock.unlink(missing_ok=True)
             raise
-    require(git("write-tree").decode().strip() == candidate, "staged tree differs from candidate")
     return candidate
 
 
