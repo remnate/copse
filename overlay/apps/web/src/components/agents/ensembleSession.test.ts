@@ -1,6 +1,108 @@
-import { expect, it } from "vite-plus/test";
-import { leadSendBlocked, loadIssue, expandTask } from "./ensembleSession";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
+import { expect, it, onTestFinished } from "vite-plus/test";
+import {
+  editAnswer,
+  editLeadMessage,
+  expandTask,
+  leadActivity,
+  leadSendBlocked,
+  loadIssue,
+  useEnsembleDrafts,
+} from "./ensembleSession";
 import type { EnsembleTask } from "./ensemble.logic";
+
+const ref = { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("lead") };
+const requestId = RuntimeRequestId.make("ask");
+const question = { requestId, responseCapability: "message" } as const;
+const pending = { id: requestId, kind: "user_input", createdAt: DateTime.makeUnsafe(0) } as const;
+const shell = {
+  hasPendingApprovals: false,
+  hasPendingUserInput: true,
+  source: { pendingRuntimeRequest: { ...pending, blocking: false } },
+  runtime: {
+    status: "interrupted",
+    activeRunId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: null,
+    lastError: null,
+    updatedAt: "2026-12-28T00:00:00Z",
+  },
+} as const;
+
+it("keeps Stop available during an async question and releases the paused queue after Stop", () => {
+  const running = { ...shell, runtime: { ...shell.runtime, status: "running" as const } };
+  expect(leadActivity(running, [question], false)).toMatchObject({
+    leadActive: true,
+    leadRuns: true,
+  });
+  expect(leadActivity(shell, [question], false)).toEqual({
+    leadActive: false,
+    leadRuns: false,
+    needsYou: false,
+  });
+  expect(leadActivity(shell, [], false).leadActive).toBe(false);
+  const legacy = { ...shell, source: { pendingRuntimeRequest: pending } };
+  expect(leadActivity(legacy, [question], false).leadActive).toBe(false);
+  expect(leadActivity(legacy, [], false).leadActive).toBe(true);
+  expect(leadActivity({ ...shell, hasPendingApprovals: true }, [question], false).leadActive).toBe(
+    true,
+  );
+  expect(
+    leadActivity(
+      shell,
+      [question, { requestId: RuntimeRequestId.make("live"), responseCapability: "live" }],
+      false,
+    ).leadActive,
+  ).toBe(true);
+});
+
+it("keeps messages and answers isolated across chats, hosts and requests until resolved", () => {
+  onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));
+  const other = { ...ref, threadId: ThreadId.make("other") };
+  const remote = { ...ref, environmentId: EnvironmentId.make("remote") };
+  const read = (target = ref) => useEnsembleDrafts.getState().get(threadKey(target));
+  const otherRequest = RuntimeRequestId.make("follow-up");
+  editLeadMessage(ref, "hello");
+  editAnswer(ref, requestId, "notes", { customAnswer: "mine" });
+  editAnswer(ref, requestId, "choice", { selectedOptionValues: ["start"] });
+  editAnswer(ref, otherRequest, "notes", { customAnswer: "another" });
+  expect(read(other)).toBeUndefined();
+  expect(read(remote)).toBeUndefined();
+  editAnswer(remote, requestId, "notes", { customAnswer: "remote" });
+  editLeadMessage(other, "other");
+  expect(read()?.answers.get(requestId)).toEqual({
+    notes: { customAnswer: "mine" },
+    choice: { selectedOptionValues: ["start"] },
+  });
+  editLeadMessage(ref, "changed");
+  editLeadMessage(ref, "", "hello");
+  expect(read()?.message).toBe("changed");
+  const announce = makeThreadRequestsResolvedAnnouncer(ref.environmentId, ref.threadId);
+  announce([{ id: otherRequest, status: "pending" }]);
+  expect(read()?.answers.has(requestId)).toBe(false);
+  expect(read()?.answers.get(otherRequest)?.notes?.customAnswer).toBe("another");
+  expect(read(remote)?.answers.get(requestId)?.notes?.customAnswer).toBe("remote");
+  expect(read(other)?.message).toBe("other");
+  announce([]);
+  expect(read()?.message).toBe("changed");
+  editLeadMessage(ref, "", "changed");
+  expect(read()).toBeUndefined();
+});
+
+it("bounds stored threads without evicting questions from a busy board", () => {
+  onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));
+  for (let index = 0; index < 70; index++) {
+    editLeadMessage({ ...ref, threadId: ThreadId.make(`chat-${index}`) }, "draft");
+    editAnswer(ref, `request-${index}`, "notes", { customAnswer: "answer" });
+  }
+  const drafts = useEnsembleDrafts.getState();
+  expect(drafts.size).toBeLessThanOrEqual(64);
+  expect(drafts.get(threadKey(ref))?.answers.size).toBe(70);
+});
 
 it("keeps Enter from releasing a paused lead queue or racing Stop", () => {
   expect(leadSendBlocked([], true)).toBe(true);

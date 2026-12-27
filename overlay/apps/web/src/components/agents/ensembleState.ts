@@ -14,7 +14,13 @@ import {
   environmentThreadShells,
   threadEnvironment,
 } from "../../state/threads";
-import { ensembleMembers, guardCommand, hasEnsemble, type EnsembleMember } from "./ensemble.logic";
+import {
+  ensembleMembers,
+  ensemblePlan,
+  guardCommand,
+  hasEnsemble,
+  type EnsembleMember,
+} from "./ensemble.logic";
 
 import { expandTask } from "./ensembleSession";
 import { createHistoryLoader, type HistoryPage } from "./ensembleHistory";
@@ -24,6 +30,7 @@ export interface EnsembleSnapshot {
   readonly pages: readonly HistoryPage[];
   readonly retryHistory?: () => void;
   readonly lead: BoardThread;
+  readonly plan: ReturnType<typeof ensemblePlan>;
   readonly members: ReadonlyArray<EnsembleMember>;
   /** The agents' chats and rows by member key; a chat still loading is absent. */
   readonly chats: ReadonlyMap<string, BoardThread>;
@@ -110,7 +117,8 @@ const ensembleAtomFamily = Atom.family((key: string) => {
     if (lead === undefined) return null;
     const chats = new Map<string, BoardThread>();
     const shells = new Map<string, EnvironmentThreadShell>();
-    for (const member of ensembleMembers(lead)) {
+    const plan = ensemblePlan(lead);
+    for (const member of ensembleMembers({ subagents: lead.subagents })) {
       if (member.threadId === null) continue;
       const memberRef = { environmentId: ref.environmentId, threadId: member.threadId };
       const chat = read(memberRef);
@@ -120,7 +128,8 @@ const ensembleAtomFamily = Atom.family((key: string) => {
     }
     return {
       lead,
-      members: ensembleMembers(lead, chats),
+      plan,
+      members: ensembleMembers(lead, chats, plan),
       chats,
       shells,
       pages,

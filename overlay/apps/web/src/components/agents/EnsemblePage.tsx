@@ -8,7 +8,7 @@ import {
   derivePendingThreadRequests,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { resolveThreadListStatus } from "@t3tools/client-runtime/state/thread-status";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -17,7 +17,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { formatUsd } from "@t3tools/shared/usageFormat";
 import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { useAtomValue } from "@effect/atom-react";
-import { plural, part, T, useGT, useMessages, Var } from "gt-react";
+import { msg, plural, part, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpIcon,
   CodeXmlIcon,
@@ -65,19 +65,23 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
   changedFileCount,
   ensembleBoard,
+  ensembleTeam,
   ensembleTiming,
-  isEnsembleChat,
   isMemberActive,
   latestWords,
-  latestChecker,
   memberTiming,
   memberTone,
-  waitingParts,
   type EnsembleMember,
   type EnsembleMessage,
   type EnsembleParty,
 } from "./ensemble.logic";
-import { leadSendBlocked, loadIssue } from "./ensembleSession";
+import {
+  editLeadMessage,
+  leadActivity,
+  leadSendBlocked,
+  loadIssue,
+  useEnsembleDrafts,
+} from "./ensembleSession";
 import { EnsembleQuestion } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
@@ -486,7 +490,7 @@ function LeadComposer({
 }) {
   const gt = useGT();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
-  const [text, setText] = useState("");
+  const text = useEnsembleDrafts((drafts) => drafts.get(threadKey(leadRef))?.message ?? "");
   const [sending, setSending] = useState(false);
   const trimmed = text.trim();
   const label = gt`Message the lead`;
@@ -517,7 +521,7 @@ function LeadComposer({
     if (trimmed.length === 0 || sending || disabled) return;
     setSending(true);
     try {
-      if (await deliver()) setText((current) => (current === text ? "" : current));
+      if (await deliver()) editLeadMessage(leadRef, "", text);
     } finally {
       setSending(false);
     }
@@ -538,7 +542,7 @@ function LeadComposer({
         aria-label={label}
         placeholder={label}
         className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => editLeadMessage(leadRef, event.target.value)}
       />
       <Button
         type="submit"
@@ -720,7 +724,7 @@ export function EnsemblePage({ leadRef }: { readonly leadRef: ScopedThreadRef })
           </div>
         </>
       ) : (
-        <Ensemble key={leadRef.threadId} leadRef={leadRef} shell={shell} snapshot={snapshot} />
+        <Ensemble key={threadKey(leadRef)} leadRef={leadRef} shell={shell} snapshot={snapshot} />
       )}
     </SidebarInset>
   );
@@ -737,10 +741,14 @@ function Ensemble({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
+  const m = useMessages();
   const { environmentId } = leadRef;
-  const { lead, members, chats, shells } = snapshot;
+  const { lead, members, chats, shells, plan } = snapshot;
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
+  const dismiss = useOrchestrationCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
   const interrupt = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
@@ -751,20 +759,18 @@ function Ensemble({
       .threadStop === true;
   const [visibleCount, setVisibleCount] = useState(60);
 
-  const workers = members.filter((member) => !member.checker);
-  const checkers = members.filter((member) => member.checker);
-  const planned = waitingParts(lead, members);
+  const { workers, checkers, planned, planning, showsChecker, verified } = ensembleTeam(
+    lead,
+    members,
+    plan,
+  );
   const requests = derivePendingThreadRequests(lead).userInputs;
   const activeMembers = members.filter(isMemberActive);
-  // The lead's row also shows its agents' requests; here each one has its own card.
-  const leadStatus = resolveThreadListStatus({ ...shell, pendingSubagentRequest: null });
-  // A lead that ended its turn to wait for its agents counts as waiting until the last one ends.
-  const leadRuns =
-    leadStatus === "preparing" ||
-    leadStatus === "working" ||
-    (leadStatus === "waiting" && activeMembers.length === 0);
-  const leadActive =
-    leadRuns || requests.length > 0 || shell.hasPendingApprovals || shell.hasPendingUserInput;
+  const { leadRuns, leadActive, needsYou } = leadActivity(
+    shell,
+    requests,
+    activeMembers.length > 0,
+  );
   const stopPlan = ensembleStopPlan(leadRef.threadId, leadActive, members, supportsThreadStop);
   const working = stopPlan.targets.length > 0 || stopPlan.unsupported;
   // Dispatch acknowledges the request. Keep waiting until the projection shows no outstanding work.
@@ -776,9 +782,13 @@ function Ensemble({
     const timer = window.setTimeout(() => setStopPhase("unconfirmed"), 10_000);
     return () => window.clearTimeout(timer);
   }, [stopping]);
-  const planning = members.length === 0;
   const heldQueue = leadSendBlocked(lead.runs, false);
-  const finished = !working && !heldQueue && !planning && shell.latestRun?.status === "completed";
+  const finished =
+    !working &&
+    !heldQueue &&
+    !planning &&
+    !planned.length &&
+    shell.latestRun?.status === "completed";
   const failed = !working && shell.latestRun?.status === "failed";
   const needsApproval = [
     ...(shell.hasPendingApprovals ? [{ key: "lead", member: null }] : []),
@@ -787,7 +797,9 @@ function Ensemble({
       .map((member) => ({ key: member.key, member })),
   ];
   const board = ensembleBoard({ leadThreadId: leadRef.threadId, lead, members, chats });
-  const lastReport = board.find(({ from, to }) => from === "lead" && to === "you")?.text;
+  const lastReport = board.find(
+    ({ from, to, at }) => at >= plan.start && from === "lead" && to === "you",
+  )?.text;
   const timing = ensembleTiming(lead, working);
   const rates = useModelRates(environmentId);
   const leadCost = chatCost(lead, rates);
@@ -807,7 +819,6 @@ function Ensemble({
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
-  const showsChecker = checkers.length > 0 || isEnsembleChat(lead);
   const teamSize = workers.length + planned.length;
   const columns = Math.min(Math.max(teamSize, 1), TEAM_COLUMNS);
 
@@ -818,15 +829,26 @@ function Ensemble({
   };
   const answer = async (
     request: ThreadPendingUserInput,
-    answers: Record<string, PendingUserInputAnswer>,
+    answers: Record<string, PendingUserInputAnswer> | null,
   ) => {
+    if (answering || !canOperate || stopping || (answers === null && !request.dismissible)) return;
     setAnswering(true);
-    const result = await respond({
-      environmentId,
-      input: { threadId: leadRef.threadId, requestId: request.requestId, answers },
-    });
-    setAnswering(false);
-    return reportFailure(result, gt`Could not send the answer`);
+    const input = { threadId: leadRef.threadId, requestId: request.requestId };
+    try {
+      if (answers === null) {
+        reportFailure(
+          await dismiss({ environmentId, input }),
+          m(msg("Failed to dismiss the question.")),
+        );
+      } else {
+        reportFailure(
+          await respond({ environmentId, input: { ...input, answers } }),
+          gt`Could not send the answer`,
+        );
+      }
+    } finally {
+      setAnswering(false);
+    }
   };
   const stopAll = async () => {
     setStopPhase("pending");
@@ -854,31 +876,23 @@ function Ensemble({
     requests.map((request) => (
       <EnsembleQuestion
         key={request.requestId}
+        leadRef={leadRef}
         request={request}
         inline={inline}
         disabled={answering || !canOperate || stopping}
         onAnswer={(answers) => void answer(request, answers)}
+        onDismiss={() => void answer(request, null)}
       />
     ));
-  // A fresh checker takes over after fixes. Earlier findings stay on their own cards.
-  const finalCheck = latestChecker(checkers);
-  const verified =
-    !lead.historyIncomplete &&
-    !members.some(
-      (member) =>
-        member.roleUnknown || remoteStopState(member.tasks) !== null || member.state === "held",
-    ) &&
-    (!showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done"));
-  const leadTone: Tone =
-    requests.length > 0 || shell.hasPendingApprovals || shell.hasPendingUserInput
-      ? "needsYou"
-      : leadRuns
-        ? "working"
-        : failed
-          ? "failed"
-          : finished && verified
-            ? "done"
-            : "idle";
+  const leadTone: Tone = needsYou
+    ? "needsYou"
+    : leadRuns
+      ? "working"
+      : failed
+        ? "failed"
+        : finished && verified
+          ? "done"
+          : "idle";
   const leadLabel =
     heldQueue && !leadRuns && leadTone !== "needsYou"
       ? gt({ context: "agent status" })`Queued`
@@ -891,7 +905,9 @@ function Ensemble({
             : failed
               ? gt({ context: "agent status" })`Failed`
               : finished
-                ? gt({ context: "agent status" })`Done`
+                ? verified
+                  ? gt({ context: "agent status" })`Done`
+                  : gt({ context: "checker status" })`Unconfirmed`
                 : gt({ context: "agent that has nothing to do" })`Idle`;
   const runningCount = activeMembers.length + (leadRuns ? 1 : 0);
 
@@ -1001,7 +1017,7 @@ function Ensemble({
                   </div>
                 </>
               ) : null}
-              {showsChecker && teamSize > 0 ? (
+              {showsChecker && (teamSize > 0 || checkers.length > 0) ? (
                 <>
                   <Wires join columns={teamSize > TEAM_COLUMNS ? 1 : columns} />
                   <div className="mx-auto flex w-full max-w-md flex-col gap-2.5">
@@ -1032,7 +1048,7 @@ function Ensemble({
                   </div>
                 </>
               ) : null}
-              {teamSize === 0 && !leadRuns && requests.length === 0 ? (
+              {teamSize === 0 && checkers.length === 0 && !leadRuns && requests.length === 0 ? (
                 <PageEmptyState
                   className="pt-10"
                   icon={<NetworkIcon />}

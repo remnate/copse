@@ -1,4 +1,5 @@
 import { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnsembleTask } from "./ensemble.logic";
@@ -12,6 +13,7 @@ import {
 
 const lead = ThreadId.make("lead");
 const child = ThreadId.make("worker");
+const at = (minute: number) => DateTime.makeUnsafe(minute * 60_000);
 const task = (status: EnsembleTask["status"], extra: Partial<EnsembleTask> = {}) =>
   ({
     id: NodeId.make(status),
@@ -19,11 +21,84 @@ const task = (status: EnsembleTask["status"], extra: Partial<EnsembleTask> = {})
     childThreadId: child,
     origin: "app_owned",
     status,
+    completedAt: null,
+    updatedAt: at(0),
     ...extra,
   }) as EnsembleTask;
 const remote = { threadId: child, environmentId: "remote", label: "Other" } as NonNullable<
   EnsembleTask["remoteChild"]
 >;
+
+describe("reordered follow-ups", () => {
+  const a = task("completed", {
+    id: NodeId.make("A"),
+    startedAt: at(1),
+    completedAt: at(5),
+    updatedAt: at(5),
+  });
+  const b = task("completed", {
+    id: NodeId.make("B"),
+    startedAt: at(2),
+    completedAt: at(4),
+    updatedAt: at(6),
+  });
+
+  it.each(["completed", "failed", "cancelled", "interrupted"] as const)(
+    "selects the last finish (%s) even when B was sent and updated later",
+    (status) => {
+      const last = { ...a, status };
+      const tasks = [last, b];
+      expect(currentTask(tasks)).toBe(last);
+      expect(ensembleStopPlan(lead, false, [{ tasks }], true).targets).toEqual([]);
+    },
+  );
+
+  it("breaks equal completion times by submission order", () => {
+    expect(currentTask([{ ...a, completedAt: b.completedAt }, b])).toBe(b);
+  });
+
+  it("keeps a known finish ahead of a missing timestamp and behind held work", () => {
+    const held = task("idle");
+    expect(currentTask([a, { ...b, completedAt: null }])).toBe(a);
+    expect(currentTask([held, a, b])).toBe(held);
+  });
+
+  it.each(["running", "waiting", "pending"] as const)(
+    "stops A while it is %s even after B finished",
+    (status) => {
+      const live = { ...a, status, completedAt: null };
+      const held = task("idle");
+      const tasks = [live, held, b];
+      expect(currentTask(tasks)).toBe(live);
+      expect(ensembleStopPlan(lead, false, [{ tasks }], false)).toEqual({
+        targets: [{ threadId: lead, subagentId: live.id }],
+        unsupported: false,
+      });
+      expect(
+        heldRunTarget(tasks, [
+          { id: RunId.make("held"), delegatedTaskId: held.id, status: "queued", queueHeld: true },
+        ]),
+      ).toBeNull();
+    },
+  );
+
+  it("keeps an outstanding remote stop visible even after another task finished", () => {
+    const tasks = [
+      { ...a, childThreadId: null, remoteChild: remote },
+      { ...b, childThreadId: null, remoteChild: { ...remote, stoppedThere: false } },
+    ];
+    expect(currentTask(tasks).id).toBe(a.id);
+    expect(remoteStopState(tasks)).toBe("pending");
+    expect(ensembleStopPlan(lead, false, [{ tasks }], true)).toEqual({
+      targets: [{ threadId: lead }],
+      unsupported: false,
+    });
+    expect(ensembleStopPlan(lead, false, [{ tasks }], false)).toEqual({
+      targets: [],
+      unsupported: true,
+    });
+  });
+});
 
 describe("stopping a team", () => {
   it.each(["pending", "idle", "cancelled", "interrupted", "failed", "completed"] as const)(
