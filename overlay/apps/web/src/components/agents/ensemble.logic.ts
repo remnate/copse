@@ -171,13 +171,15 @@ function observedCheck(
     last?.type !== "command_execution" ||
     last.status !== "completed" ||
     last.completedAt === null ||
-    last.outputIndicatesFailure ||
     !belongsToAttempt(chat, run, last)
   )
     return null;
   const command = guardCommand(last.input);
   if (command?.[1] !== digest || command[2] !== expected) return null;
-  if (last.exitCode !== undefined) return last.exitCode === 0 ? last.completedAt : null;
+  if (last.exitCode !== undefined)
+    return last.exitCode === 0 && !last.outputIndicatesFailure ? last.completedAt : null;
+  // With no exit code T3 guesses from stdout, including names of passing tests
+  // such as "returns ENOENT". The guard emits its receipt only after success.
   // Older helpers wrote diagnostics to stderr. Claude appends that stream after stdout.
   // Accept only the matching final receipt and narrowly recognized trailing Node warnings.
   if (!last.output || last.outputOmitted) return null;
@@ -455,14 +457,21 @@ export function latestChecker(members: ReadonlyArray<EnsembleMember>): EnsembleM
 }
 
 type PlanHistory = Partial<
-  Pick<EnsembleChat, "runs" | "messages" | "turnItems" | "runtimeRequests">
+  Pick<EnsembleChat, "runs" | "messages" | "turnItems" | "runtimeRequests" | "subagents">
 >;
 
 /** A queued invocation only takes over when it actually starts. Older pages can arrive last. */
 export function ensemblePlan(chat: PlanHistory) {
   let start = -Infinity;
-  const proposals: { at: number; ordinal: number; open: boolean; parts: readonly PlannedPart[] }[] =
-    [];
+  const proposals: {
+    at: number;
+    ordinal: number;
+    open: boolean;
+    marked: boolean;
+    request: boolean;
+    parts: readonly PlannedPart[];
+  }[] = [];
+  const marked = (text: string) => /^Ensemble[ \t]*\r?\n/u.test(text.trimStart());
   for (const message of chat.messages ?? []) {
     if (isUserMessage(message) && ENSEMBLE_COMMAND.test(message.text)) {
       const run = chat.runs?.find((r) => r.userMessageId === message.id || r.id === message.runId);
@@ -475,6 +484,8 @@ export function ensemblePlan(chat: PlanHistory) {
           at: DateTime.toEpochMillis(message.createdAt),
           ordinal: 0,
           open: false,
+          marked: marked(message.text),
+          request: false,
           parts,
         });
     }
@@ -486,20 +497,37 @@ export function ensemblePlan(chat: PlanHistory) {
     const asked =
       item.startedAt ?? chat.runtimeRequests?.find((r) => r.id === item.requestId)?.createdAt;
     const at = asked ? DateTime.toEpochMillis(asked) : -Infinity;
-    start = Math.max(start, at);
     proposals.push({
+      marked: item.questions.some((q) => marked(q.question)),
+      request: true,
       at,
       ordinal: item.ordinal,
       open: isOrchestrationV2WorkActive(item.status),
       parts,
     });
   }
-  return {
-    start,
-    proposals: proposals
-      .filter((p) => p.at >= start)
-      .sort((a, b) => b.at - a.at || b.ordinal - a.ordinal),
-  };
+  proposals.sort((a, b) => b.at - a.at || b.ordinal - a.ordinal);
+  const explicit = proposals.find((p) => p.marked && p.at >= start);
+  if (explicit) return { start: explicit.at, proposal: explicit, authoritative: true };
+
+  // Old briefs had no heading. Accept revisions up to the first assignment,
+  // then keep that plan through questions and summaries in the same invocation.
+  const invoked = start !== -Infinity;
+  const firstRequest = proposals.findLast((p) => p.request && p.at >= start);
+  if (!invoked && firstRequest) start = firstRequest.at;
+  let first = Infinity;
+  for (const task of chat.subagents ?? []) {
+    if (task.origin !== "app_owned" || !task.startedAt) continue;
+    const time = DateTime.toEpochMillis(task.startedAt);
+    if (time >= start) first = Math.min(first, time);
+  }
+  const eligible = proposals.filter((p) => p.at >= start && p.at <= first);
+  const proposal = eligible.find((p) => p.request) ?? eligible[0];
+  if (proposal?.request) start = Math.max(start, proposal.at);
+  const assignedRoles = chat.subagents?.some(
+    (task) => task.origin === "app_owned" && ROLE_FILE.test(task.prompt),
+  );
+  return { start, proposal, authoritative: invoked || !!proposal?.request || !!assignedRoles };
 }
 
 function earlierTask(task: EnsembleTask, start: number) {
@@ -644,27 +672,39 @@ export const isMemberActive = (member: Pick<EnsembleMember, "state">): boolean =
 export function waitingParts(
   chat: PlanHistory,
   members: ReadonlyArray<
-    Pick<EnsembleMember, "title" | "earlier"> & Partial<Pick<EnsembleMember, "tasks">>
+    Pick<EnsembleMember, "title" | "earlier"> & Partial<Pick<EnsembleMember, "checker">>
   >,
   plan = ensemblePlan(chat),
 ): ReadonlyArray<PlannedPart> {
-  const open = plan.proposals.find((p) => p.open);
-  if (open) return open.parts;
-  const team = members.filter((member) => !member.earlier);
-  const started = new Set(team.map((member) => member.title.toLowerCase()));
-  // A numbered summary after delegation must not replace the original proposal.
-  let first = Infinity;
-  for (const member of team) {
-    for (const task of member.tasks ?? []) {
-      if (task.startedAt && !earlierTask(task, plan.start))
-        first = Math.min(first, DateTime.toEpochMillis(task.startedAt));
-    }
+  const { proposal, authoritative } = plan;
+  if (!proposal) return [];
+  if (proposal.open) return proposal.parts;
+  // Match each slot once. A checker's title can coincide with a worker's.
+  const workers = members.filter((member) => !member.earlier && !member.checker);
+  const pending = [...proposal.parts];
+  for (const worker of workers) {
+    const index = pending.findIndex(
+      (part) => part.title.toLowerCase() === worker.title.toLowerCase(),
+    );
+    if (index >= 0) pending.splice(index, 1);
   }
-  const proposal = plan.proposals.find(
-    ({ at, parts }) =>
-      at <= first && (!team.length || parts.some((part) => started.has(part.title.toLowerCase()))),
+  // Unrelated chats can contain ordinary numbered lists.
+  if (!authoritative && members.length && pending.length === proposal.parts.length) return [];
+  return pending;
+}
+
+/** Only a check started after a conflicting result can supersede that result. */
+function reviewsPassed(checkers: readonly EnsembleMember[]) {
+  const final = latestChecker(checkers);
+  if (!final || memberTone(final) !== "done") return false;
+  const started = currentTask(final.tasks).startedAt;
+  return checkers.every(
+    (other) =>
+      other.earlier ||
+      memberTone(other) === "done" ||
+      (started !== null &&
+        eventTime(currentTask(other.tasks).completedAt) < DateTime.toEpochMillis(started)),
   );
-  return proposal?.parts.filter((part) => !started.has(part.title.toLowerCase())) ?? [];
 }
 
 /** Only the current assignment contributes to success. Outstanding stops still matter. */
@@ -678,9 +718,7 @@ export function ensembleTeam(
   const checkers = team.filter((member) => member.checker);
   const planned = waitingParts(lead, team, plan);
   const planning = !team.some((member) => !member.earlier);
-  const showsChecker = checkers.length > 0 || isEnsembleChat(lead);
-  // Findings from a previous review can be superseded by a fresh check after fixes.
-  const finalCheck = latestChecker(checkers);
+  const showsChecker = checkers.length > 0 || !!plan.proposal?.marked || isEnsembleChat(lead);
   const verified =
     !planning &&
     !planned.length &&
@@ -693,7 +731,7 @@ export function ensembleTeam(
         isMemberActive(member),
     ) &&
     workers.every((member) => member.state === "done") &&
-    (!showsChecker || (finalCheck !== undefined && memberTone(finalCheck) === "done"));
+    (!showsChecker || (workers.some((worker) => !worker.earlier) && reviewsPassed(checkers)));
   return { workers, checkers, planned, planning, showsChecker, verified };
 }
 

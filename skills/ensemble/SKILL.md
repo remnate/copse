@@ -13,9 +13,11 @@ This needs the `delegate_task` tool of T3 Code. If you do not have it, say so an
 
 ## 1. Plan
 
-Read the request and the code it touches. Split the work into two or three parts that do not touch the same files. Then ask the user whether to start, with your question tool. The whole plan goes into the text of that one question, because the ensemble screen builds its cards from it and words written before a question do not reach the user in full. Keep exactly this form:
+Read the request and the code it touches. Split the work into two or three parts that do not touch the same files. Then ask the user whether to start, with your question tool. The whole plan goes into the text of that one question, because the ensemble screen builds its cards from it and words written before a question do not reach the user in full. Start the plan with the literal heading `Ensemble` on its own line. Use this heading only for a new or revised team plan. Give each worker a unique bold title and keep it unchanged when delegating. Localize the remaining text.
 
 ```
+Ensemble
+
 One or two sentences about the split.
 
 1. **Short name**: one sentence about what this part does
@@ -60,6 +62,8 @@ After an interruption, verify saved results and current files. Resume only missi
 For a review, keep the entire team read-only and skip integration. For changes, use the queue above, review the combined diff and run the project checks.
 
 Then start one checker with `delegate_task`: `title` is "Checker" in the user's language, `isolation` is `"shared"`, `role` is `"review"`. The first line of `task` is `Read ${CLAUDE_SKILL_DIR}/checker.md and work by it.` The second is one plain sentence about what to check.
+
+Confirm that every approved part has a completed worker. A checker cannot fill a worker slot. If checks overlap and disagree, reconcile the findings and start a fresh check after they have all ended.
 
 Freeze one integrated candidate. Run `python3 -I <dir>/ensemble-guard.py snapshot` from the Git root. Choose a meaningful direct acceptance command including relevant negative cases. Put two standalone lines in the checker brief, `Snapshot: <64 lowercase hex digits>` and `Check: <command and arguments>`, plus the absolute helper path. Use the actual digest and command. For static reviews or unsupported projects, report the scope and gaps without claiming execution.
 

@@ -937,8 +937,8 @@ describe("checker evidence", () => {
         chat({ runs: [oldRun], turnItems: [cmd] as unknown as EnsembleChat["turnItems"] }),
       ],
     ]);
-    const verify = () => ensembleTeam(leadChat, ensembleMembers(leadChat, chats)).verified;
-    expect(verify()).toBe(true);
+    // The only worker belongs to the earlier team.
+    expect(ensembleTeam(leadChat, ensembleMembers(leadChat, chats)).verified).toBe(false);
     chats.set(screenAgent, chat({}));
     for (const status of ["failed", "cancelled", "completed"] as const) {
       const current = {
@@ -1059,6 +1059,114 @@ describe("checker evidence", () => {
       new Map([[dataAgent, child]]),
     )[0]!;
   }
+
+  it("trusts a final guard receipt over a word in a test title when the provider omitted the exit code", () => {
+    const verified = {
+      ...cmd,
+      exitCode: undefined,
+      outputIndicatesFailure: true,
+      outputOmitted: false,
+      output:
+        "ok 1 - returns ENOENT for missing file\n# pass 1\n# fail 0\nVerified snapshot " +
+        digest +
+        "\n",
+    };
+    expect(memberTone(checkedMember([verified]))).toBe("done");
+    for (const change of [
+      { exitCode: 1 },
+      { status: "failed" },
+      { outputOmitted: true },
+      { output: verified.output + "Exit code 1" },
+      { output: "ENOENT\n" },
+      { output: verified.output.replace(digest, "a".repeat(64)) },
+    ]) {
+      expect(memberTone(checkedMember([{ ...verified, ...change }]))).toBe("unverified");
+    }
+  });
+
+  describe("team verdict", () => {
+    const proposal = (time: number, text: string) =>
+      ({
+        type: "user_input_request",
+        status: "completed",
+        ordinal: time,
+        startedAt: at(time),
+        questions: [{ question: text }],
+      }) as unknown as EnsembleChat["turnItems"][number];
+    const plan = proposal(-4, "1. **API**: handle requests\n2. **UI**: render results\nStart?");
+    const format = proposal(-1, "Export format?\n1. **JSON**: objects\n2. **CSV**: spreadsheet");
+    const api = task({
+      childThreadId: ThreadId.make("api"),
+      title: "API",
+      status: "completed",
+      startedAt: at(-3),
+      completedAt: at(-2),
+    });
+    const ui = task({ ...api, childThreadId: ThreadId.make("ui"), title: "UI" });
+    const checker = review(receipt, { title: "Checker", prompt: assignment });
+    const verdict = (workers: EnsembleTask[], checks = [checker], items = [plan]) => {
+      const source = chat({
+        messages: [message({ id: "ask", text: "$ensemble integrate", createdAt: at(-5) })],
+        turnItems: items,
+        subagents: [...workers, ...checks],
+      });
+      const chats = new Map<string, EnsembleChat>(
+        source.subagents.map((t) => [t.childThreadId!, chat({})]),
+      );
+      chats.set(
+        dataAgent,
+        chat({ runs: [oldRun], turnItems: [cmd] as unknown as EnsembleChat["turnItems"] }),
+      );
+      return ensembleTeam(source, ensembleMembers(source, chats));
+    };
+    it("accounts for each approved worker even when no worker matches", () => {
+      expect(verdict([api, ui]).verified).toBe(true);
+      expect(verdict([])).toMatchObject({
+        planned: [{ title: "API" }, { title: "UI" }],
+        verified: false,
+      });
+      expect(verdict([{ ...api, title: "Unrelated" }]).verified).toBe(false);
+      expect(verdict([api], [{ ...checker, title: "UI" }])).toMatchObject({
+        planned: [{ title: "UI" }],
+        verified: false,
+      });
+      expect(
+        verdict([api], [checker], [proposal(-4, "1. **API**: first\n2. **API**: second")]).verified,
+      ).toBe(false);
+    });
+    it("does not reassign workers after a follow-up question or lose a failed assignment", () => {
+      const failed = { ...ui, status: "failed" as const };
+      expect(verdict([api, failed], [checker], [format, plan])).toMatchObject({
+        workers: [{ title: "API" }, { title: "UI", state: "failed" }],
+        verified: false,
+      });
+      expect(verdict([api, ui], [checker], [plan, format]).verified).toBe(true);
+      expect(verdict([api, failed], [checker], [format]).verified).toBe(false);
+    });
+    it("starts the explicitly labelled next plan even after an earlier assignment", () => {
+      const next = proposal(-1, "Ensemble\n1. **Test**: check\n2. **Docs**: explain");
+      expect(verdict([api, ui], [checker], [next, plan])).toMatchObject({
+        workers: [],
+        planned: [{ title: "Test" }, { title: "Docs" }],
+        verified: false,
+      });
+    });
+    it("requires a fresh review after overlapping findings independent of reply order", () => {
+      const trouble = review(finding, {
+        childThreadId: screenAgent,
+        startedAt: at(1),
+        completedAt: at(3),
+      });
+      expect(verdict([api, ui], [trouble, checker]).verified).toBe(false);
+      expect(verdict([api, ui], [checker, { ...trouble, completedAt: at(6) }]).verified).toBe(
+        false,
+      );
+      expect(
+        verdict([api, ui], [{ ...trouble, startedAt: at(-2), completedAt: at(-1) }, checker])
+          .verified,
+      ).toBe(true);
+    });
+  });
 
   it("matches the assigned check to the observed command and current snapshot", () => {
     expect(memberTone(checkedMember([cmd]))).toBe("done");
