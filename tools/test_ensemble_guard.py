@@ -305,14 +305,131 @@ class HandoffTests(unittest.TestCase):
             directory.chmod(0o755)
         self.guard("integrate", self.plan)
 
+    def test_add_race_preserves_even_identical_or_normalized_bytes(self):
+        (self.work / ".gitattributes").write_text("b text eol=lf\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-qm", "Normalize text")
+        self.base = self.git("rev-parse", "HEAD")
+        self.branches()
+        guard = runpy.run_path(str(SCRIPT))
+        git = guard["git"]
+        new = self.work / "b"
+        initial = self.git("write-tree")
+
+        def insert(*args, **kwargs):
+            result = git(*args, **kwargs)
+            if args[:3] == ("apply", "--index", "--check"):
+                new.write_bytes(data)
+            return result
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        for data in (b"local\n", b"new\n", b"new\r\n"):
+            with self.subTest(data=data), patch.dict(os.environ, self.env, clear=True), patch.dict(
+                guard["check_batch"].__globals__, git=insert
+            ), tempfile.TemporaryFile() as receipt:
+                with self.assertRaises(FileExistsError):
+                    guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+                self.assertEqual(receipt.tell(), 0)
+                self.assertEqual(new.read_bytes(), data)
+                self.assertEqual(self.file.read_text(), "start\n")
+                self.assertEqual(self.git("write-tree"), initial)
+                new.unlink()
+
+    def test_missing_hard_link_support_does_not_move_originals(self):
+        self.branches()
+        guard = runpy.run_path(str(SCRIPT))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), tempfile.TemporaryFile() as receipt:
+            with patch("os.link", side_effect=OSError("no hard links")):
+                with self.assertRaisesRegex(OSError, "no hard links"):
+                    guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+            self.assertEqual(receipt.tell(), 0)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertFalse(list((self.work / ".git").glob("copse-recovery-*")))
+
+    def test_concurrent_recreation_blocks_deletion_and_keeps_both_files(self):
+        self.git("switch", "-qc", "Delete")
+        self.git("rm", "-q", "a")
+        self.git("commit", "-qm", "Remove component")
+        self.parts = [dict(owner="Delete", files=["a"], commit=self.git("rev-parse", "HEAD"))]
+        self.save()
+        self.git("switch", "-q", "integration")
+        guard = runpy.run_path(str(SCRIPT))
+        git = guard["git"]
+
+        def recreate(*args, **kwargs):
+            if args[:2] == ("update-index", "--refresh") and kwargs.get("env"):
+                self.assertFalse(self.file.exists())
+                self.file.write_text("new writer\n")
+            return git(*args, **kwargs)
+
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(
+            guard["check_batch"].__globals__, git=recreate
+        ), tempfile.TemporaryFile() as receipt, patch("sys.stderr") as err:
+            with self.assertRaisesRegex(ValueError, "concurrent modification"):
+                guard["check_batch"](guard["read_plan"](self.plan), receipt, self.plan)
+            self.assertEqual(receipt.tell(), 0)
+            self.assertIn("copse-recovery-", str(err.write.call_args_list))
+        self.assertEqual(self.file.read_text(), "new writer\n")
+        backups = list((self.work / ".git").glob("copse-recovery-*/*"))
+        self.assertEqual([f.read_text() for f in backups], ["start\n"])
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+
+    def test_file_directory_transitions_and_index_failure(self):
+        self.git("switch", "-qc", "One")
+        self.git("rm", "-q", "a")
+        self.file.mkdir()
+        nested = self.file / "b"
+        nested.write_text("result\n")
+        nested.chmod(0o755)
+        (self.file / "link").symlink_to("b")
+        self.git("add", "a")
+        self.git("commit", "-qm", "Replace a with directory")
+        first = self.git("rev-parse", "HEAD")
+        self.git("revert", "--no-edit", first)
+        revert = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "integration")
+        guard = runpy.run_path(str(SCRIPT))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
+        with patch.dict(os.environ, self.env, clear=True), tempfile.TemporaryFile() as receipt:
+            for tip in (first, revert):
+                initial = self.git("write-tree")
+                self.parts = [dict(owner="One", files=["a", "a/b", "a/link"], commit=tip)]
+                self.save()
+                plan = guard["read_plan"](self.plan)
+                receipt.seek(0)
+                saved = receipt.read()
+                receipt.seek(0)
+                with patch("os.replace", side_effect=OSError("cannot publish index")):
+                    with self.assertRaisesRegex(OSError, "cannot publish index"):
+                        guard["check_batch"](plan, receipt, self.plan)
+                receipt.seek(0)
+                self.assertEqual(receipt.read(), saved)
+                self.assertEqual(self.git("write-tree"), initial)
+                self.assertEqual(self.git("diff"), "")
+                self.assertFalse((self.work / ".git/index.lock").exists())
+                receipt.seek(0)
+                guard["check_batch"](plan, receipt, self.plan)
+                self.assertEqual(self.git("write-tree"), self.git("rev-parse", tip + "^{tree}"))
+                if tip == first:
+                    self.assertTrue(os.access(nested, os.X_OK))
+                    self.assertEqual(os.readlink(self.file / "link"), "b")
+                else:
+                    self.assertEqual(self.file.read_text(), "start\n")
+
     def test_failed_apply_restores_only_candidate_content(self):
         self.branches()
         guard = runpy.run_path(str(SCRIPT))
         git = guard["git"]
 
         def fail(*args, **kwargs):
-            if args[:2] == ("apply", "--index") and "--check" not in args:
-                self.file.write_text("new\n")
+            if args[:2] == ("update-index", "--refresh") and kwargs.get("env"):
+                self.assertEqual(self.file.read_text(), "new\n")
                 (self.work / "b").write_text("concurrent edit\n")
                 raise subprocess.CalledProcessError(1, "git apply")
             return git(*args, **kwargs)
@@ -364,9 +481,9 @@ class HandoffTests(unittest.TestCase):
         git = guard["git"]
 
         def fail(*args, **kwargs):
-            if args[:2] == ("apply", "--index") and "--check" not in args:
-                self.file.unlink()
-                new.write_text("added")
+            if args[:2] == ("update-index", "--refresh") and kwargs.get("env"):
+                self.assertFalse(self.file.exists())
+                self.assertEqual(new.read_text(), "added")
                 raise subprocess.CalledProcessError(1, "git apply")
             return git(*args, **kwargs)
 
