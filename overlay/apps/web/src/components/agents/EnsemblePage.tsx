@@ -82,7 +82,7 @@ import {
   loadIssue,
   useEnsembleDrafts,
 } from "./ensembleSession";
-import { EnsembleQuestion } from "./EnsembleQuestion";
+import { EnsembleQuestion, LeadMessageField } from "./EnsembleQuestion";
 import { useEnsemble, type EnsembleSnapshot } from "./ensembleState";
 import { lowUsageLimit } from "./lowUsageLimit";
 import { chatCost, teamCost, type CostEstimate, type ModelRates } from "./spend.logic";
@@ -493,7 +493,6 @@ function LeadComposer({
   const text = useEnsembleDrafts((drafts) => drafts.get(threadKey(leadRef))?.message ?? "");
   const [sending, setSending] = useState(false);
   const trimmed = text.trim();
-  const label = gt`Message the lead`;
 
   const deliver = async (): Promise<boolean> => {
     // Re-read the queue: an incoming stop can arrive before the next render.
@@ -535,14 +534,10 @@ function LeadComposer({
         void send();
       }}
     >
-      <input
-        dir="auto"
-        value={text}
+      <LeadMessageField
+        text={text}
         disabled={disabled}
-        aria-label={label}
-        placeholder={label}
-        className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
-        onChange={(event) => editLeadMessage(leadRef, event.target.value)}
+        onChange={(value) => editLeadMessage(leadRef, value)}
       />
       <Button
         type="submit"

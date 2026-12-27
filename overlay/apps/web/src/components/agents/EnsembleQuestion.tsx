@@ -15,6 +15,44 @@ import { Textarea } from "../ui/textarea";
 import { acceptsText, questionForm } from "./ensembleQuestion.logic";
 import { editAnswer, useEnsembleDrafts } from "./ensembleSession";
 
+/** Recovered answers can contain several paragraphs. Keep Enter as the form's send key. */
+export function LeadMessageField({
+  text,
+  disabled,
+  onChange,
+}: {
+  readonly text: string;
+  readonly disabled: boolean;
+  readonly onChange: (text: string) => void;
+}) {
+  const gt = useGT();
+  const label = gt`Message the lead`;
+  return (
+    <textarea
+      dir="auto"
+      rows={1}
+      value={text}
+      disabled={disabled}
+      aria-label={label}
+      placeholder={label}
+      className="field-sizing-content max-h-40 min-w-0 flex-1 resize-none border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-placeholder"
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Enter" ||
+          event.shiftKey ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        )
+          return;
+        event.preventDefault();
+        if (!event.repeat && !disabled) event.currentTarget.form?.requestSubmit();
+      }}
+    />
+  );
+}
+
 interface QuestionProps {
   readonly leadRef: ScopedThreadRef;
   readonly request: ThreadPendingUserInput;

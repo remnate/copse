@@ -1,8 +1,11 @@
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
-import { render } from "../../../test/render";
-import { EnsembleQuestion } from "./EnsembleQuestion";
-import { useEnsembleDrafts } from "./ensembleSession";
+import { userEvent } from "vite-plus/test/browser";
+import { act, render } from "../../../test/render";
+import { EnsembleQuestion, LeadMessageField } from "./EnsembleQuestion";
+import { editAnswer, editLeadMessage, useEnsembleDrafts } from "./ensembleSession";
 
 it("restores a draft on the board after a chat visit and dismisses without replying", async () => {
   onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));
@@ -41,4 +44,48 @@ it("restores a draft on the board after a chat visit and dismisses without reply
   await screen.getByRole("button", { name: "Dismiss question without answering" }).click();
   expect(onDismiss).toHaveBeenCalledOnce();
   expect(onAnswer).not.toHaveBeenCalled();
+});
+
+it("lets the user edit recovered paragraphs and send them only on Enter", async () => {
+  onTestFinished(() => useEnsembleDrafts.setState(new Map(), true));
+  const lead = { environmentId: EnvironmentId.make("host"), threadId: ThreadId.make("lead") };
+  const id = RuntimeRequestId.make("ask");
+  const announce = makeThreadRequestsResolvedAnnouncer(lead.environmentId, lead.threadId);
+  const send = vi.fn();
+  function Composer() {
+    const text = useEnsembleDrafts((drafts) => drafts.get(threadKey(lead))?.message ?? "");
+    return (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          send(text);
+        }}
+      >
+        <LeadMessageField
+          text={text}
+          disabled={false}
+          onChange={(next) => editLeadMessage(lead, next)}
+        />
+      </form>
+    );
+  }
+  announce([{ id, status: "pending" }]);
+  editAnswer(lead, id, "notes", { customAnswer: "One\nTwo" });
+  await using screen = await render(<Composer />, { router: false });
+  const field = screen.getByRole("textbox", { name: "Message the lead" });
+  await field.fill("Draft");
+  await act(() => announce([{ id, status: "cancelled" }]));
+  await expect.element(field).toHaveValue("Draft\n\nOne\nTwo");
+  await act(() => {
+    field
+      .element()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      );
+  });
+  await userEvent.keyboard("{Control>}{End}{/Control}{Shift>}{Enter}{/Shift}Three");
+  await expect.element(field).toHaveValue("Draft\n\nOne\nTwo\nThree");
+  expect(send).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  expect(send).toHaveBeenCalledExactlyOnceWith("Draft\n\nOne\nTwo\nThree");
 });
